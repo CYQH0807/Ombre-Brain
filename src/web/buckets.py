@@ -11,7 +11,10 @@ web/buckets.py — 记忆桶管理 + 设置 + 锚点 + 自我认知读取
 ========================================
 """
 
+import hmac
 import math
+import os
+import re
 import threading
 import unicodedata
 from contextlib import AsyncExitStack
@@ -68,6 +71,24 @@ except ImportError:  # pragma: no cover
 
 _LOCKED_LETTER_NAME = "一封上锁的信"
 _LOCKED_LETTER_NOTICE = "这封信尚未向你开放。"
+_SIDECAR_BUCKET_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,160}\Z")
+
+
+def _require_sidecar_auth(request: Request) -> Response | None:
+    """Require the dedicated long-lived token used by the local sidecar."""
+    from starlette.responses import JSONResponse
+
+    configured = os.environ.get("OMBRE_MCP_SERVICE_TOKEN", "").strip()
+    authorization = request.headers.get("Authorization", "")
+    supplied = authorization[7:].strip() if authorization.startswith("Bearer ") else ""
+    valid = (
+        len(configured) >= 32
+        and len(supplied) == len(configured)
+        and hmac.compare_digest(supplied, configured)
+    )
+    if not valid:
+        return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    return None
 
 
 def _datetime_epoch_ms(value) -> int | None:
@@ -104,6 +125,90 @@ def register(mcp) -> None:
     # 每次路由注册使用一个原生提交锁，不与 asyncio 事件循环绑定；临界区内
     # 不执行 await，因此既能跨测试事件循环串行化，也不会因持锁等待而死锁。
     sampling_commit_lock = threading.Lock()
+
+    @mcp.custom_route("/api/bucket-preview/{bucket_id}", methods=["GET"])
+    async def api_bucket_preview(request: Request) -> Response:
+        """Return at most seven non-empty lines for the local memory map."""
+        from starlette.responses import JSONResponse
+
+        err = _require_sidecar_auth(request)
+        if err:
+            return err
+        bucket_id = str(request.path_params.get("bucket_id", "")).strip()
+        if not _SIDECAR_BUCKET_ID_RE.fullmatch(bucket_id):
+            return JSONResponse({"error": "invalid id"}, status_code=400)
+        try:
+            bucket = await sh.bucket_mgr.get(bucket_id)
+            if not bucket or (bucket.get("metadata") or {}).get("deleted_at"):
+                return JSONResponse({"error": "not found"}, status_code=404)
+            source = strip_wikilinks(str(bucket.get("content") or ""))
+            all_lines = [line.strip() for line in source.splitlines() if line.strip()]
+            lines = all_lines[:7]
+            return JSONResponse({
+                "id": str(bucket.get("id") or bucket_id),
+                "preview": "\n".join(lines)[:1400],
+                "lineCount": len(lines),
+                "truncated": len(all_lines) > len(lines),
+            })
+        except Exception:
+            logger.exception("sidecar bucket preview failed")
+            return JSONResponse({"error": "internal error"}, status_code=500)
+
+    @mcp.custom_route("/api/bucket-map", methods=["GET"])
+    async def api_bucket_map(request: Request) -> Response:
+        """Return metadata-only star rows for the local sidecar memory map."""
+        from starlette.responses import JSONResponse
+
+        err = _require_sidecar_auth(request)
+        if err:
+            return err
+        try:
+            all_buckets = await sh.bucket_mgr.list_all(include_archive=True)
+            stars = []
+            stats = {"pinned": 0, "dynamic": 0, "archived": 0}
+            for bucket in all_buckets:
+                meta = bucket.get("metadata", {}) or {}
+                if meta.get("deleted_at"):
+                    continue
+                bucket_id = str(bucket.get("id") or "").strip()
+                if not bucket_id:
+                    continue
+                bucket_type = meta.get("type", "dynamic")
+                if meta.get("pinned") or bucket_type == "permanent":
+                    stats["pinned"] += 1
+                elif bucket_type == "archive":
+                    stats["archived"] += 1
+                else:
+                    stats["dynamic"] += 1
+                try:
+                    score = float(sh.decay_engine.calculate_score(meta))
+                except (AttributeError, TypeError, ValueError):
+                    score = 0.0
+                stars.append({
+                    "id": bucket_id,
+                    "name": meta.get("name", bucket_id),
+                    "type": bucket_type,
+                    "domain": meta.get("domain", []),
+                    "tags": meta.get("tags", []),
+                    "valence": meta.get("valence", 0.5),
+                    "arousal": meta.get("arousal", 0.3),
+                    "importance": meta.get("importance", 5),
+                    "resolved": meta.get("resolved", False),
+                    "pinned": meta.get("pinned", False),
+                    "created_at": meta.get("created", ""),
+                    "last_active": meta.get("last_active", ""),
+                    "activation_count": meta.get("activation_count", 0),
+                    "score": score,
+                })
+            stars.sort(key=lambda item: (-item["score"], item["id"]))
+            return JSONResponse({
+                "stats": stats,
+                "total": len(stars),
+                "stars": stars[:800],
+            })
+        except Exception:
+            logger.exception("sidecar bucket map failed")
+            return JSONResponse({"error": "internal error"}, status_code=500)
 
     @mcp.custom_route("/api/buckets", methods=["GET"])
     async def api_buckets(request: Request) -> Response:

@@ -44,6 +44,29 @@ def _miss_block(bucket: dict) -> str:
     return ("\n" + "\n".join(lines)) if lines else ""
 
 
+def _affinity_meta(bucket: dict) -> str:
+    """Expose domain and tags in the header for Xinchao resonance scoring."""
+    meta = bucket.get("metadata", {}) or {}
+
+    def values(value) -> list[str]:
+        if isinstance(value, str):
+            candidates = value.split(",")
+        elif isinstance(value, (list, tuple, set)):
+            candidates = value
+        else:
+            candidates = []
+        return [str(item).strip() for item in candidates if str(item).strip()]
+
+    domains = values(meta.get("domain"))
+    tags = values(meta.get("tags"))
+    parts = []
+    if domains:
+        parts.append(f"[domain:{','.join(domains)}]")
+    if tags:
+        parts.append(f"[tags:{','.join(tags)}]")
+    return (" " + " ".join(parts)) if parts else ""
+
+
 def render_stored_bucket(
     bucket: dict,
     metadata_header: str,
@@ -66,7 +89,7 @@ def render_stored_bucket(
         **names_from_config(getattr(rt, "config", None)),
     )
     miss_block = _miss_block(bucket)
-    rendered = f"{metadata_header}{miss_block}\n{content}"
+    rendered = f"{metadata_header}{_affinity_meta(bucket)}{miss_block}\n{content}"
     speech_block = render_third_party_block(third_party)
     if speech_block:
         rendered += f"\n{speech_block}"
