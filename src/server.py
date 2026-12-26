@@ -33,9 +33,11 @@ import sys
 import logging
 import asyncio
 import time
+from datetime import datetime
 from contextlib import asynccontextmanager
-from typing import Optional, Awaitable
+from typing import Annotated, Optional, Awaitable
 import httpx
+from pydantic import BeforeValidator
 
 
 # --- Ensure same-directory modules can be imported ---
@@ -53,11 +55,12 @@ from ombrebrain.storage.embedding_outbox import EmbeddingOutbox
 from ombrebrain.storage.source_store import SourceStore
 from ombrebrain.them import ThemService, ThemStore, ThemToolGate
 from ombrebrain.you import YouService, YouStore, YouToolGate
+from ombrebrain.autorecall import AutoRecallService
 from ombrebrain.security.deployment_profile import enforce_mcp_network_guard
 from ombrebrain.protocol.strict_schema import harden_registered_tools
 from import_memory import ImportEngine
 from migrate_engine import MigrateEngine
-from utils import get_version, load_config, setup_logging
+from utils import get_tzinfo, get_version, load_config, parse_bool, setup_logging
 
 # --- iter 2.1：MCP 工具实现已按代码路径拆分到 tools/ 子包 ---
 # 本文件只保留 MCP 注册 + 路由（HTTP custom_route）+ 共享辅助。
@@ -258,6 +261,17 @@ them_service = ThemService(
     config=config,
     logger=logger,
 )
+# Claude Code 自动召回（默认关）。引擎和 dream 都按调用时取，跟得上热替换。
+autorecall_service = AutoRecallService(
+    bucket_mgr,
+    config.get("buckets_dir", "buckets"),
+    config,
+    embedding_engine=lambda: _wsh.embedding_engine,
+    dream_fn=lambda: _t_dream.dispatch(),
+    today_fn=lambda: datetime.now(get_tzinfo()).date().isoformat(),
+    # 名字唤醒只认 Them 名册里的人名（Them 关着就没有），不把所有 [[链接]] 当名字。
+    names_fn=lambda: [n for p in them_service.list_people() for n in p.get("names", [])],
+)
 # 认识由模型显式写入，没有后台抽取，也就没有可观察的桶变动事件。
 # bucket_mgr 那套 observer 机制已在 3.5.0 删除：3.4.x 拆掉自动派生流水线时
 # 只删了订阅方，发射端空转了一整个大版本，而读代码的人会以为它还能挂钩子。
@@ -273,6 +287,7 @@ github_sync_instance: GitHubSync | None = (
         branch=_gh_cfg.get("branch", "main"),
         path_prefix=_gh_cfg.get("path_prefix", "ombre"),
         max_source_bytes=_source_max_bytes,
+        state_dir=config.get("buckets_dir"),
     )
     if _gh_token and _gh_cfg.get("repo")
     else None
@@ -280,45 +295,50 @@ github_sync_instance: GitHubSync | None = (
 _github_auto_task: "asyncio.Task | None" = None  # 后台定时同步任务
 
 
-async def _github_sync_loop(interval_minutes: int) -> None:
-    """后台定时 GitHub 同步循环。只在 is_validated=True 后执行实际上传。"""
+async def _github_sync_loop(interval_minutes: int, *, now=None, sleep=None) -> None:
+    """按上次上传成功时间补跑；时钟和等待可注入以验证重启行为。"""
     import asyncio
+    import time
+    now = now or time.time
+    sleep = sleep or asyncio.sleep
+    interval = interval_minutes * 60
+    if interval <= 0:
+        return
+    retry_delay = min(interval, 30 * 60)
     logger.info(f"[github_sync] auto-sync loop started, interval={interval_minutes}min")
-    # 首次先做一次验证，确认连接可用
-    if _wsh.github_sync_instance and not _wsh.github_sync_instance.is_validated:
-        try:
-            result = await _wsh.github_sync_instance.validate()
-            if not result.get("ok"):
-                logger.warning(f"[github_sync] auto-sync: validate failed: {result.get('error')} — loop will retry next cycle")
-        except Exception as e:
-            logger.warning(f"[github_sync] auto-sync: validate exception: {e}")
     while True:
-        await asyncio.sleep(interval_minutes * 60)
-        inst = _wsh.github_sync_instance  # 读当前全局引用（config 更新可能替换实例）
+        inst = _wsh.github_sync_instance
         if inst is None:
-            logger.info("[github_sync] auto-sync: instance gone, stopping loop")
             return
-        if not inst.is_validated:
-            # 还没验证通过，先 validate
-            try:
-                res = await inst.validate()
-                if not res.get("ok"):
-                    logger.warning(f"[github_sync] auto-sync skipped (not validated): {res.get('error')}")
-                    continue
-            except Exception as e:
-                logger.warning(f"[github_sync] auto-sync validate failed: {e}")
-                continue
-        buckets_dir = config.get("buckets_dir", "")
-        if not buckets_dir:
-            continue
         try:
+            if not inst.is_validated:
+                result = await inst.validate()
+                if not result.get("ok"):
+                    inst.record_failure(result.get("error", "验证失败"))
+                    await sleep(retry_delay)
+                    continue
+            last_success = inst.status().get("last_sync")
+            if last_success:
+                remaining = datetime.fromisoformat(last_success).timestamp() + interval - now()
+                if remaining > 0:
+                    await sleep(remaining)
+                    # 等待期间可能手动同步成功，醒来后重新计算到期时间。
+                    continue
+            buckets_dir = config.get("buckets_dir", "")
+            if not buckets_dir:
+                await sleep(interval)
+                continue
             result = await inst.sync(buckets_dir)
             if result.get("ok"):
                 logger.info(f"[github_sync] auto-sync ok: {result.get('uploaded', 0)} files")
+                await sleep(interval)
             else:
-                logger.warning(f"[github_sync] auto-sync failed: {result.get('error')}")
-        except Exception as e:
-            logger.error(f"[github_sync] auto-sync exception: {e}")
+                logger.warning("[github_sync] auto-sync failed")
+                await sleep(retry_delay)
+        except Exception as exc:
+            inst.record_failure(exc)
+            logger.warning("[github_sync] auto-sync exception")
+            await sleep(retry_delay)
 
 
 def _restart_github_auto_task(interval_minutes: int) -> None:
@@ -369,14 +389,58 @@ async def _stdio_lifespan(_server):
         await lifecycle.stop()
 
 
+# 握手时交给客户端的一段说明（MCP 协议的 instructions 字段，claude.ai / Hermes 一类客户端会交给模型）。
+# 用途：让「开口之前先 breath()」这类约定不依赖某一个入口的项目指令。config.mcp.instructions 设了才带，空串或没设就不带。
+_MCP_INSTRUCTIONS = ((config.get("mcp") or {}).get("instructions") if isinstance(config, dict) else None) or None
+
+
+def _compact_tool_result_enabled(cfg) -> bool:
+    """config.mcp.compact_tool_result 只认 YAML 布尔 true，其它值（字符串 "true"、1、缺省）一律当关。"""
+    mcp_cfg = cfg.get("mcp") if isinstance(cfg, dict) else None
+    return isinstance(mcp_cfg, dict) and mcp_cfg.get("compact_tool_result") is True
+
+
+# FastMCP 对带返回注解的 `-> str` 工具默认自动判为结构化：同一段文本会再包成
+# {"result": "..."} 放进 structuredContent，content 里还留一份（兼容老客户端），
+# 线上就是两份全文。把整个响应存进历史的客户端会按两份计费。
+# 开了之后所有工具（含动态挂载的 You/Them）只回 content，outputSchema 变 None，
+# content 文本逐字不变。默认关 = 3.6.4 以来的行为。
+# 配置在 import 时读取：改完要重启，已连接的客户端要重新连接（重新 list_tools），
+# 否则沿用旧会话缓存的 outputSchema 的客户端会报「有 output schema 却没有结构化内容」。
+_MCP_COMPACT_TOOL_RESULT = _compact_tool_result_enabled(config)
+
+
+def _use_unstructured_tool_results(target) -> None:
+    """让 target 上此后注册的工具默认不带结构化输出。
+
+    包的是 `_tool_manager.add_tool`：`@mcp.tool()` 经 FastMCP.add_tool 走到这里，
+    you/them 的 tool_gate 也直接调它，一处覆盖全部注册路径。
+    只把没指定（None）的改成 False；显式传了 True/False 的原样透传。
+    """
+    manager = target._tool_manager
+    original_add_tool = manager.add_tool
+
+    def add_tool(fn, *args, structured_output=None, **kwargs):
+        if structured_output is None:
+            structured_output = False
+        return original_add_tool(fn, *args, structured_output=structured_output, **kwargs)
+
+    manager.add_tool = add_tool
+
+
 mcp = FastMCP(
     "Ombre Brain",
     host=_BIND_HOST,
     port=OMBRE_PORT,
     json_response=True,
     stateless_http=True,
+    instructions=_MCP_INSTRUCTIONS,
     lifespan=_stdio_lifespan if config.get("transport", "stdio") == "stdio" else None,
 )
+
+if _MCP_COMPACT_TOOL_RESULT:
+    _use_unstructured_tool_results(mcp)
+    logger.info("[mcp] compact_tool_result on: tools return content only (no structuredContent / outputSchema)")
 
 # 3.4.0：信件并回主链路，`/mcp-extra` 再次退役。
 #
@@ -459,6 +523,7 @@ _wsh.init_runtime(
     github_sync_instance=github_sync_instance,
     you_service=you_service,
     them_service=them_service,
+    autorecall_service=autorecall_service,
     restart_github_auto_task=_restart_github_auto_task,
 )
 # 启动时把磁盘上的会话装回内存（容器重启不踢登录）。鉴权/会话逻辑全在 web/_shared.py，
@@ -588,8 +653,13 @@ async def _with_notice(coro: Awaitable[str], op: str = "", args: dict | None = N
     if op:
         _log_op_entry(op, args or {})
     begin_warnings()
+    body_token = _tools_runtime.surfacing_has_body.set(False)
     try:
-        result = await coro
+        try:
+            result = await coro
+            has_surface_body = _tools_runtime.surfacing_has_body.get()
+        finally:
+            _tools_runtime.surfacing_has_body.reset(body_token)
     except ToolInputError as e:
         # 唯一放行的异常：入参不合法、且工具在任何写入之前就停了。
         #
@@ -647,7 +717,14 @@ async def _with_notice(coro: Awaitable[str], op: str = "", args: dict | None = N
         extras = ""
     notice = _pop_deletion_notice()
     body = (notice + result) if notice else result
-    return body + extras if extras else body
+    output = body + extras if extras else body
+    # 只在 MCP 成功正文之后追加，不占正文预算；空结果、错误与 HTTP 均不走这里。
+    if has_surface_body and result and parse_bool((config.get("surfacing", {}) or {}).get("reuse_hint", True), default=True):
+        if op == "breath" and not (args or {}).get("query") and not (args or {}).get("catalog"):
+            output += "\nℹ️ 这份浮现已在本次对话历史里；同一对话中想找具体内容，用 breath_search 带关键词检索，不必再调 breath。"
+        elif op == "dream":
+            output += "\nℹ️ 这份 dream 结果已在本次对话历史里；同一对话中不必重复调用 dream。"
+    return output
 
 
 # =============================================================
@@ -687,6 +764,21 @@ _tools_runtime.init(
 )
 
 
+# 纯数字桶 id 的入口兜底。
+# 桶 id 是 12 位 hex，约 0.36% 恰好全是数字；客户端把它序列化成 JSON 数字时，
+# pydantic v2 即使在 lax 模式下也不会把 int 转成 str，调用会在进 core 之前被拒。
+# 这里只把 int 转回字符串：bool 和 float 不转（仍按原样被拒，避免 1.5e11 之类
+# 被当成 id）。BeforeValidator 只作用于运行时校验器，对外 schema 仍是 string。
+def _numeric_id_to_str(value):
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    return value
+
+
+_BucketIdArg = Annotated[str, BeforeValidator(_numeric_id_to_str)]
+_OptBucketIdArg = Annotated[Optional[str], BeforeValidator(_numeric_id_to_str)]
+
+
 # =============================================================
 # MCP tools — thin registration wrappers
 # MCP 工具 —— 仅注册，实现见 tools/<tool>/
@@ -704,7 +796,7 @@ async def breath(
     tags: Optional[str] = "",
     catalog: Optional[bool] = False,
 ) -> str:
-    """无参数,睁眼看看自己记得什么:返回权重最高、未解决且未标记 digested 的记忆 + 置顶核心准则。digested 从默认/被动浮现及 dream 隐藏，仍可由 breath_search(query=...) 显式找回。0 参数是刻意设计——claude.ai 按需加载工具时会跳过参数复杂的工具,拆成 0 参数才能保证每次对话自动浮现,不用手动触发。要按关键词找记忆用 breath_search(query=...);要用 catalog/tags/importance_min/valence/arousal/max_tokens 等高级模式用 breath_advanced(...)。domain=只在某个主题域里找(逗号分隔),max_results=最多返回几条——这两个 breath 也认,但 breath 的本意就是不带参数睁眼看看。"""
+    """无参数,睁眼看看自己记得什么:返回权重最高、未解决且未标记 digested 的记忆 + 置顶核心准则，末尾可能附一行本对话复用提示。digested 从默认/被动浮现及 dream 隐藏，仍可由 breath_search(query=...) 显式找回。0 参数是刻意设计——claude.ai 按需加载工具时会跳过参数复杂的工具,拆成 0 参数才能保证每次对话自动浮现,不用手动触发。要按关键词找记忆用 breath_search(query=...);要用 catalog/tags/importance_min/valence/arousal/max_tokens 等高级模式用 breath_advanced(...)。domain=只在某个主题域里找(逗号分隔),max_results=最多返回几条——这两个 breath 也认,但 breath 的本意就是不带参数睁眼看看。"""
     return await _with_notice(
         _t_breath.dispatch(
             query=query, max_tokens=max_tokens, domain=domain,
@@ -826,7 +918,7 @@ async def hold(
     importance: Optional[int] = 5,
     pinned: Optional[bool] = False,
     feel: Optional[bool] = False,
-    source_bucket: Optional[str] = "",
+    source_bucket: _OptBucketIdArg = "",
     valence: Optional[float] = -1,
     arousal: Optional[float] = -1,
     why_remembered: Optional[str] = "",
@@ -909,7 +1001,7 @@ async def _decide_deletion_request(
 
 @mcp.tool()
 async def trace(
-    bucket_id: str,
+    bucket_id: _BucketIdArg,
     name: Optional[str] = "",
     title: Optional[str] = "",
     domain: Optional[str] = "",
@@ -936,11 +1028,11 @@ async def trace(
     restore: Optional[bool] = False,
     old_str: Optional[str] = "",
     new_str: Optional[str] = None,
-    deletion_request_id: Optional[str] = "",
+    deletion_request_id: _OptBucketIdArg = "",
     deletion_decision: Optional[str] = "",
     deletion_ai_reason: Optional[str] = "",
-    unlink: Optional[str] = "",
-    relink: Optional[str] = "",
+    unlink: _OptBucketIdArg = "",
+    relink: _OptBucketIdArg = "",
     relation_type: Optional[str] = "",
     quotes_replace: Optional[list] = None,
     reinforce: Optional[bool] = False,
@@ -963,8 +1055,9 @@ async def trace(
     删除边界：delete=True 只会把 Markdown 移入 archive 并标记 deleted_at，不会
     物理抹除。hard_delete=True 仅用于清理创建时明确标记 test_data=True 的测试桶，
     必须单独提供非空 delete_reason；普通记忆和 plan 一律拒绝且不会顺带归档。
-    delete 与 hard_delete 不能同时使用。归档记忆只有在反思后决定值得再次回忆时，才单独调用
-    trace(bucket_id="...", restore=True) 恢复；若历史归档同时带有 protected/anchor，
+    delete 与 hard_delete 不能同时使用。归档记忆只有在反思后决定值得再次回忆时，才显式调用
+    trace(bucket_id="...", restore=True) 恢复；可同时传 resolved 和/或 importance 原子修改，
+    不指定则保留原值，低分记忆仍可能再次归档；若历史归档同时带有 protected/anchor，
     只能用 restore=True、protected=0、importance=1..10 原子解除冲突后恢复。
     检索命中不会自动恢复。只传需要修改的字段，-1 或空串表示不改。
 
@@ -1088,7 +1181,7 @@ async def dream(
     window_hours: Optional[int] = 48,
 ) -> str:
     """读取最近 window_hours（默认 48h）内有变动的所有记忆桶,用于回顾与消化。
-    每个桶返回其在窗口内的最新内容（按 last_active 取）,完整正文不截断。
+    每个桶返回其在窗口内的最新内容（按 last_active 取）,完整正文不截断，末尾可能附一行本对话复用提示。
     可据此操作：放下的 → trace(resolved=1) 沉底；有沉淀的 → hold(feel=True, source_bucket=...) 记录；无沉淀则不操作。
     候选桶超过 40 时按 decay_engine.calculate_score() 排序取前 40，避免一次返回过多。"""
     return await _with_notice(
@@ -1103,7 +1196,7 @@ async def dream(
 
 
 @mcp.tool()
-async def anchor(bucket_id: str) -> str:
+async def anchor(bucket_id: _BucketIdArg) -> str:
     """把指定桶标记为 anchor(坐标系)。anchor 不主动出现在默认 breath，但 query/domain/emotion 命中时仍返回。硬上限 24，已满时拒绝并提示先 release。"""
     return await _with_notice(
         _t_anchor.anchor_set(bucket_id),
@@ -1113,7 +1206,7 @@ async def anchor(bucket_id: str) -> str:
 
 
 @mcp.tool()
-async def release(bucket_id: str) -> str:
+async def release(bucket_id: _BucketIdArg) -> str:
     """解除指定桶的 anchor 标记。桶恢复为普通状态，重新参与默认 breath；pinned 状态保留。"""
     return await _with_notice(
         _t_anchor.anchor_release(bucket_id),
@@ -1136,7 +1229,7 @@ async def pulse(include_archive: Optional[bool] = False) -> str:
 async def plan(
     content: str,
     status: Optional[str] = "active",
-    related_bucket: Optional[str] = "",
+    related_bucket: _OptBucketIdArg = "",
     weight: Optional[float] = 0.5,
     why_remembered: Optional[str] = "",
 ) -> str:
@@ -1200,7 +1293,7 @@ user_name 可选;ai_name 可选(默认取环境变量 AI_NAME,回退 \"AI\");tit
 
 @mcp.tool()
 async def letter_lock_update(
-    letter_id: str,
+    letter_id: _BucketIdArg,
     lock_type: str,
     unlock_date: Optional[str] = "",
 ) -> str:
@@ -1269,8 +1362,8 @@ async def I(
     aspect: Optional[str] = "",
     read: Optional[bool] = False,
     limit: Optional[int] = 20,
-    promote: Optional[str] = "",
-    supersedes: Optional[str] = "",
+    promote: _OptBucketIdArg = "",
+    supersedes: _OptBucketIdArg = "",
 ) -> str:
     """写下或读取自我认知。I 是沉淀物不是日记：content=一个「我觉得……」，先落成一条普通记忆（候选），会浮现也会衰减，每次 dream 都跟相关记忆摆在一起碰撞。aspect=维度:nature(本质)/values(看重的)/patterns(规律)/limits(局限)/becoming(变化方向)/uncertainty(不确定的)/stance(立场)(可选)。read=True 或全空=读正式条目+待沉淀候选。limit=返回条数上限(默认 20)。promote=候选桶ID，被 3 次不同日期的 dream 见证后才能升级成正式条目（可同时传 content 用提炼后的措辞）。supersedes=正式I条目ID，表示这条新认识要取代它：旧条目立刻不再作为当前信念读出去（一个字不删，随时可查，质疑撤了它就回来），而新的仍要照常攒够见证；只能在同一 aspect 内取代。正式条目不参与普通 breath/dream，SessionStart 时自动附最近 3 条。"""
     return await _with_notice(
@@ -1446,6 +1539,12 @@ if __name__ == "__main__":
     if transport == "streamable-http":
         import uvicorn
         from web import ollama_local as _ollama_local
+        from web.auth import reconcile_environment_password_at_startup
+
+        # 开始接请求之前核对一次 OMBRE_DASHBOARD_PASSWORD：换过（或在环境变量口令与
+        # 文件口令之间切换）就撤销旧的 Dashboard 会话和 MCP 授权。只在 HTTP 进程里做：
+        # stdio 不提供鉴权入口，没资格判断口令变没变；监听端口还被旧进程占着时自动跳过。
+        reconcile_environment_password_at_startup(_BIND_HOST, OMBRE_PORT)
 
         _http_settings = HTTPRuntimeSettings.from_config(config)
         _runtime_lifecycle = RuntimeLifecycle(

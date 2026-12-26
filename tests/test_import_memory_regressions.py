@@ -58,14 +58,17 @@ def test_import_provider_error_detail_redacts_credentials():
 class FakeDehydrator:
     api_available = True
 
-    def __init__(self, extraction_items=None):
+    def __init__(self, extraction_items=None, import_max_tokens=8192):
         self.extraction_items = extraction_items if extraction_items is not None else []
+        self.import_max_tokens = import_max_tokens
         self.prompts: list[str] = []
         self.chat_calls: list[str] = []
+        self.chat_max_tokens: list[int] = []
 
     async def _chat(self, prompt, content, max_tokens=0, temperature=0.0):
         self.prompts.append(prompt)
         self.chat_calls.append(content)
+        self.chat_max_tokens.append(max_tokens)
         return json.dumps(self.extraction_items)
 
     async def merge(self, old, new):
@@ -152,6 +155,33 @@ async def test_structured_json_import_is_deterministic_and_skips_llm(tmp_path):
     ]
     assert all(item["source_tool"] == "import" for item in bucket_mgr.created)
     assert all(item["event_actor"] == "human" for item in bucket_mgr.created)
+
+
+@pytest.mark.asyncio
+async def test_import_extraction_uses_dedicated_budget_for_large_valid_json(tmp_path):
+    full_output = json.dumps(
+        [{"name": "长记忆", "content": "x" * 3000, "importance": 6}]
+    )
+    assert 2048 < len(full_output) < 6144
+
+    class BudgetedDehydrator(FakeDehydrator):
+        async def _chat(self, prompt, content, max_tokens=0, temperature=0.0):
+            self.prompts.append(prompt)
+            self.chat_calls.append(content)
+            self.chat_max_tokens.append(max_tokens)
+            return full_output[:max_tokens]
+
+    dehydrator = BudgetedDehydrator(import_max_tokens=6144)
+    engine = ImportEngine(
+        {"buckets_dir": str(tmp_path), "human": "用户"},
+        FakeBucketManager(),
+        dehydrator,
+    )
+
+    items = await engine._extract_memories("Human: 一段用于导入的合成对话")
+
+    assert dehydrator.chat_max_tokens == [6144]
+    assert items[0]["content"] == "x" * 3000
 
 
 # ------------------------------------------------------------
@@ -524,3 +554,57 @@ def test_import_state_save_uses_atomic_write_text(tmp_path, monkeypatch):
     saved_path, saved_text = calls[0]
     assert saved_path == os.path.join(str(tmp_path), "import_state.json")
     assert json.loads(saved_text)["source_file"] == "f.md"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("responses,expected_status,created", [
+    ([(False, None, "stop")], "error", 0),
+    ([(True, None, "stop")], "error", 0),
+    ([(True, "", "stop")], "error", 0),
+    ([(True, " \n\t", "stop")], "error", 0),
+    ([(True, "", "length")], "error", 0),
+    ([(True, "[]", "stop")], "completed", 0),
+    ([(True, '[{"content":"虚构的一条记忆"}]', "stop")], "completed", 1),
+    ([(True, "[]", "stop"), (True, "", "stop")], "partial", 0),
+], ids=["no-choices", "null", "empty", "whitespace", "length-empty",
+        "valid-empty-list", "one-memory", "partial"])
+async def test_import_model_response_outcomes(tmp_path, responses,
+                                              expected_status, created):
+    from types import SimpleNamespace as NS
+    from unittest.mock import AsyncMock
+    from dehydrator import Dehydrator
+
+    # Exercise real _chat/_chat_once normalization; only the provider is fake.
+    dehydrator = Dehydrator({"buckets_dir": str(tmp_path), "dehydration": {"api_key": ""}})
+    provider = AsyncMock(side_effect=[
+        NS(choices=[NS(message=NS(content=content), finish_reason=reason)] if choices else [])
+        for choices, content, reason in responses
+    ])
+    dehydrator.api_available = True
+    dehydrator.client = NS(chat=NS(completions=NS(create=provider)))
+    bucket_mgr = FakeBucketManager()
+    engine = ImportEngine({"buckets_dir": str(tmp_path)}, bucket_mgr, dehydrator)
+    source = "虚构输入正文，不应出现在错误里 api_key=sk-fictional-secret"
+    engine._chunks = [{"content": source} for _ in responses]
+    engine.state.reset("fiction.md", "hash", len(responses), job_id="job")
+
+    try:
+        result = await engine._process_chunks(False)
+    finally:
+        dehydrator.close()
+
+    failed = sum(not choices or not (content or "").strip()
+                 for choices, content, _ in responses)
+    assert result["status"] == expected_status
+    assert result["chunks_failed"] == failed
+    assert result["memories_created"] == created
+    assert len(bucket_mgr.created) == created
+    assert len(result["errors"]) == failed
+    assert all("模型返回空白响应，无法提取记忆。" in error
+               for error in result["errors"])
+    assert provider.await_count == len(responses)
+    for index, (choices, content, _) in enumerate(responses):
+        if not choices or not (content or "").strip():
+            assert any(f"分块 {index} 处理失败" in error for error in result["errors"])
+    assert source not in str(result["errors"])
+    assert "sk-fictional-secret" not in str(result["errors"])

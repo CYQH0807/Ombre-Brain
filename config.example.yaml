@@ -87,6 +87,29 @@ hooks:
   token: ""
   allow_public: false
 
+# --- Claude Code 自动召回（默认关；需要上面的 hooks.token，钩子脚本见 deploy/claude-code-hooks/）---
+# 开窗 / 压缩后接续上一段对话最后几轮原文 + 当日 dream；说到回忆词或 Them 名册里的人名时注入最相关的一条；
+# 每隔若干轮提醒模型用 hold 存档。原文存在 <buckets_dir>/.autorecall/，随 ZIP 备份导出。
+autorecall:
+  enabled: false
+  reminder_every: 30          # 0-500，每多少轮用户发言提醒一次 hold；0 = 不提醒
+  restore_rounds: 10         # 0-50，开窗 / 压缩后接续的轮数
+  dream_on_start: true       # 当天第一次开窗附一次 dream（一天一次）
+  dream_timeout: 8           # 2-30 秒，dream 单独限时；超时 / 失败不注入、不占当天额度
+  wake_on_names: true        # Them 名册里的人名也算唤醒词（只在服务端比对）；宠物名等加进 wake_words
+  wake_words: [记得, 上次, 之前, 那次, 那天, 想起, 以前, 当时, 来着]
+  agree_top: 2               # 反向门：字面和向量两路前 N 名有同一条才注入；0 = 关
+  vector: true               # 向量检索（不通时这一轮不注入）
+  exclude_paths: []          # 这些目录（含子目录）里的对话不存原文、不接续、不召回，例如 [/Users/me/work]；网关按作用域名比
+  clients:                   # 各客户端单独的开关（面板上可改）；关掉的那家只记到达时间，不存不注入
+    claude: true             # Claude Code 钩子（早期没报名字的钩子也算这家）
+    codex: true              # Codex CLI 钩子
+    gemini: true             # 旧版 Gemini CLI 钩子
+    antigravity: true        # Antigravity CLI（agy）
+    gateway: true            # OpenAI 兼容记忆网关 ob_gateway.py
+    openwebui: true          # Open WebUI Filter
+    sdk: true                # 自制前端（ob_client.py / .mjs），以及报了不认识名字的
+
 # --- Bucket storage path / 记忆桶存储路径 ---
 # Point this to your Obsidian vault subdirectory, or any local folder
 # 指向你的 Obsidian 仓库子目录，或任意本地文件夹
@@ -125,6 +148,7 @@ dehydration:
   #   Gemini:      https://generativelanguage.googleapis.com/v1beta/openai
   # api_key: ""    # ⚠️ Use env var OMBRE_COMPRESS_API_KEY instead / 请使用环境变量 OMBRE_COMPRESS_API_KEY
   max_tokens: 1024
+  import_max_tokens: 8192          # 默认 8192，可按模型能力调整；最大值仅为 Dashboard/JSON 无损整数边界
   temperature: 0.1
   timeout_seconds: 120             # LLM request timeout seconds / LLM 请求超时秒数
   # OpenAI-compatible provider extensions / OpenAI 兼容服务商扩展参数
@@ -140,6 +164,11 @@ decay:
   lambda: 0.05                    # Decay rate / 衰减速率（越大遗忘越快）
   threshold: 0.3                  # Archive threshold / 归档阈值
   check_interval_hours: 24        # Check interval (hours) / 衰减检查间隔（小时）
+  # testing：model = ebbinghaus（默认，上游公式）| actr（ACT-R 基础激活：想起史 × 独特性）。
+  model: ebbinghaus
+  actr_d: 0.5                     # ACT-R 的 d（model=actr 时用）
+  recall_log: ""                  # 想起史账本（jsonl），model=actr 时用；空 = 只按 last_active
+  gist_ledger: ""                 # 要义账本（json），model=actr 时用；空 = 不算被盖住
   emotion_weights:
     base: 1.0                     # Base weight / 基础权重
     arousal_boost: 0.8            # Arousal boost coefficient / 唤醒度加成系数
@@ -153,12 +182,14 @@ embedding:
   retry_base_seconds: 5           # First retry delay after provider failure / 首次重试等待
   retry_max_seconds: 300          # Exponential-backoff ceiling / 指数退避上限
   circuit_failure_threshold: 3    # Consecutive failures before global pause / 连续失败几次后熔断
-  circuit_base_seconds: 30        # First global cooldown / 首次熔断冷却
-  circuit_max_seconds: 600        # Maximum global cooldown / 最长熔断冷却
+  circuit_base_seconds: 300        # First global cooldown / 首次熔断冷却
+  circuit_max_seconds: 3600        # Maximum global cooldown / 最长熔断冷却
+  abandon_after_failures: 10       # 0 = never; count only failures while other vectors succeed / 0 为永不放弃；只计供应商正常时这一条仍失败的次数
   backend: "api"                  # 只支持 api（OpenAI 兼容端点）
   model: "gemini-embedding-001"   # 云端模型名（如 gemini-embedding-001）
   base_url: "https://generativelanguage.googleapis.com/v1beta/openai/"
   timeout_seconds: 120             # Embedding request timeout seconds / 向量化请求超时秒数
+  keep_alive: -1                   # 仅 ollama：模型常驻多久（-1 = 一直常驻，"30m" 等）。不常驻时闲置 5 分钟就卸载，下一次查询冷启动要好几秒
   # api_key: ""                   # Use OMBRE_EMBED_API_KEY / 使用 OMBRE_EMBED_API_KEY
 
 # --- Scoring weights / 检索权重参数 ---
@@ -179,15 +210,22 @@ matching:
   # 3.2.0 从 0.65 下调到 0.55，依据见 src/bucket_manager.py 的扫描记录。
   vector_recall_threshold: 0.55
   max_results: 5                  # Max results per search / 单次搜索最多返回条数
+  # testing：多通道融合。weighted = 七维加权和（默认，行为不变）；rrf = BM25 / 向量 / 字面 / 主题各取 top-K 并集再 Reciprocal Rank Fusion。
+  fusion: weighted
+  rrf_channel_k: 30               # 每通道取前几条进并集（fusion=rrf 时用）
+  automatic_hides_core: false     # true：mode=automatic 的召回不返回 pinned/permanent（它们每轮已在场）
 
 # --- Surfacing defaults / 浮现默认参数 ---
 # Defaults applied when the AI calls breath() without explicit caps.
 # Front-end Settings panel writes the same fields back here.
 # AI 调用 breath() 不显式传 max_* 时使用这些默认；前端「浮现默认参数」面板会回写到这里。
 surfacing:
+  reuse_hint: true              # MCP breath / dream 非空正文末尾附本对话复用提示；false 保持旧输出，热更新生效
   breath_max_results: 20          # 1-50, hard cap of buckets returned per breath
   breath_max_tokens: 20000        # 500-40000, total token cap per breath; must fit up to limits.max_pinned core rules first, then ordinary surfacing; 40000 is a safety ceiling, not the default
   feel_max_tokens: 15000          # 500-20000, full-text budget for feel history; older feels collapse to one-line summaries
+  you_max_results: 6              # 1-50, max claims returned by You recall; the model may only ask for fewer
+  you_max_tokens: 0               # 0-40000, You recall token budget; 0 = unlimited. Over-budget claims are skipped, later ones still return
   # 3.6.0: 浮现区给近 7 天创建的桶预留几个位置，按 created 倒序；其余位置照旧按权重。
   # 权重是累积的——旧桶靠历史访问把分数攒得很高，新桶从 0 起步，永远排不进前列。
   # 往打分公式里掺新近性等于把「新」和「重要」换算成同一种东西，那个换算率没有
@@ -195,6 +233,12 @@ surfacing:
   # 按缺口补（权重自己送进来几条就少补几条），且不超过 max_results 的一半。
   # 设 0 关闭，回到 3.5.0 的纯权重排序。
   recent_slots: 3
+  # testing：带 query 的检索单独一个默认条数；0 或没配 = 同 breath_max_results。
+  search_max_results: 0
+  # testing：无 query 浮现末尾「那天的今天」一段——创建日与今天同日（≥25 天前）的桶放几条；0 关。
+  anniversary_slots: 0
+  # testing：breath_advanced 不带 query 时把 valence/arousal 当此刻心情，排序乘 1+w·(1-距离)，只改顺序；0 关。
+  mood_weight: 0
   # iter 1.8: weighted sampling for breath surfacing mode（无参数浮现）
   # 加权采样：从 top_k 候选里按 score**(1/temperature) 抽 sample_k 个，让"想起"带轻微随机性。
   # 测试 fixture 里默认关 (enabled=false)，保证排序确定。生产可以开。
@@ -254,3 +298,40 @@ bucket_type_defaults:
 # --- Deprecated: Obsidian wikilinks auto injection / 已废弃 ---
 # wikilink 自动注入已禁用；OB 只读取正文里的 [[wikilink]] 做网络图。
 # 旧版 config.yaml 中残留的 wikilink.* 配置会被忽略。
+
+# --- testing：检索侧可选项（全部默认关）---
+retrieval:
+  surface_created: false          # 命中头部带 [YYYY-MM-DD 周x]（弱读者上时间题明显受益）
+  collapse_covered:               # 同款折叠：被同一条要义（gist）盖住的命中只留 keep 条，要义顶前面
+    enabled: false
+    keep: 2
+    min_group: 3
+  rerank:                         # 交叉重排：命中再过一遍 reranker，只改顺序，失败原序返回；用 embedding 的 base_url/key
+    enabled: false
+    pool: 30                      # 送去重排的候选池大小（大于 max_results）
+    model: BAAI/bge-reranker-v2-m3
+  hop:                            # 一跳扩展：命中旁边的（前后 / 同实体 / 已有链接）也进池子再排
+    enabled: false
+    per_hit: 2
+    max_extra: 20
+    seed: 15
+
+# --- testing：情境指纹（默认关）---
+# hold/plan 没显式给 context 时，从这几个文件读「此刻」（地点 / 天气 / 在场的人 / 钟点）写进桶的 situation 字段。
+situation:
+  auto: false
+  world_state: ""                 # e.g. /path/to/world/state.json
+  weather_cache: ""
+  affect: ""
+  chat_history: ""
+  owner_name: ""
+
+# --- testing：做梦的两段可选材料（默认关）---
+dream:
+  replay_slots: 0                 # 给几条最近的事各配一件更早的旧事摆在一起；0 关
+  feel_prompt: false              # 对动静大、还没写过感受的近期事件只摆一个问题
+
+# --- testing：MCP 握手说明（默认不带）---
+mcp:
+  instructions: ""                # 设了就在 MCP 握手的 instructions 字段里交给客户端（claude.ai / Hermes 会转给模型）
+  compact_tool_result: false      # true = 工具只回 content，不再附同文的 structuredContent 副本、也不声明 outputSchema；把整个响应存进历史的客户端能省一半；改完重启，客户端重新连接

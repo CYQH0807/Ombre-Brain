@@ -7,8 +7,8 @@
     },
     {
       "path": "frontend/dashboard.html",
-      "sha256": "372237698aaed9901f47c1e9d39d62dd7a6326a72feebfdc26d382c4f520a8c1",
-      "size": 574294
+      "sha256": "6b594e54a9ff11f8a9b9c1cc4ab02e5861f3c685c00e0abedd262500aa45f91b",
+      "size": 593762
     },
     {
       "path": "frontend/favicon.svg",
@@ -32,7 +32,7 @@
     },
     {
       "path": "src/VERSION",
-      "sha256": "050b1be586f238ff4c9b66a45397a4df7bd9de6a8809205f4f7dba0234d93790",
+      "sha256": "a3914fd7cd415317fc032da8fcb4da08800114b0772bd389d0fdf621626fc61c",
       "size": 6
     },
     {
@@ -42,18 +42,18 @@
     },
     {
       "path": "src/bucket_manager.py",
-      "sha256": "232554acf2345fd8a35f240a45ae36467d57fbe199e6556a9bae3bd8477c6d45",
-      "size": 192172
+      "sha256": "04915dbd959c6c139f0400ff594d11bd476059c72fa47d6ea1617ab419a177d0",
+      "size": 202731
     },
     {
       "path": "src/decay_engine.py",
-      "sha256": "2571e786e98bc8014c95237da5044648df107bf66e1c864b98e36a91bb19ca92",
-      "size": 22554
+      "sha256": "3540235fa3b18121052b932a755747e038e7b70d1e355ed760d96e1f6edf2ee6",
+      "size": 30257
     },
     {
       "path": "src/dehydrator.py",
-      "sha256": "2981bd50ecbfeea7f3d673a41954c07161a0a8397cefb8a19d54c7bf7d55a0a9",
-      "size": 62379
+      "sha256": "03be67a991f7e13124a4eed6d24655f4a4bda22503ae3058dbfe57ef25a92716",
+      "size": 63245
     },
     {
       "path": "src/deletion_requests.py",
@@ -62,8 +62,8 @@
     },
     {
       "path": "src/embedding_engine.py",
-      "sha256": "d95665d5594a648ed6d4d40e0cffe9754c21f00cff66ec759a78a98ba6547143",
-      "size": 52185
+      "sha256": "7a908b9a5254a00d7551d3bd99fe38000b8a12e20daf5a54017ec4a2901d247e",
+      "size": 54321
     },
     {
       "path": "src/errors.py",
@@ -72,18 +72,18 @@
     },
     {
       "path": "src/github_sync.py",
-      "sha256": "c0e7e668a012874de6ef586cae1a20f89df6d4fac1079881c17a6195db5727bf",
-      "size": 53898
+      "sha256": "bdee864166c080aa775dc2b7c30a996e1f720d131e68679077372c9d7de9fba1",
+      "size": 57609
     },
     {
       "path": "src/import_memory.py",
-      "sha256": "9b37820cef77aa98a4668ed3f1bfc330a361792a007d2802b0e0181cc51c7a80",
-      "size": 60715
+      "sha256": "6c5b93562ddfcfc21b16c86f8d5797256be773ef34914d978e48b63f22392365",
+      "size": 61644
     },
     {
       "path": "src/migrate_engine.py",
-      "sha256": "7aedbf580d9bcfa9832b8b63186d615322f486c8c37e5d0253e86204daa896d1",
-      "size": 80852
+      "sha256": "92970cf9cc634c398d0f08cf77fed488a15024f5e50243be2f8f7c4be3afae3e",
+      "size": 83412
     },
     {
       "path": "src/migration_engine.py",
@@ -151,6 +151,61 @@
       "size": 2277
     },
     {
+      "path": "src/ombrebrain/autorecall/__init__.py",
+      "sha256": "a10984cc329aef9ee376e89cd348ff05cead5fae3ca33b8c5ee314c02963ac34",
+      "size": 497
+    },
+    {
+      "path": "src/ombrebrain/autorecall/client/install.py",
+      "sha256": "ad72cc25811a48d38439240c4fe360fb5a0569486885e46eee598c27a6295717",
+      "size": 23786
+    },
+    {
+      "path": "src/ombrebrain/autorecall/client/ob_client.mjs",
+      "sha256": "d7543e13ba117f072e126374740318b7f4a978a13f8e7914da2ec6aa2e59e1d7",
+      "size": 3023
+    },
+    {
+      "path": "src/ombrebrain/autorecall/client/ob_client.py",
+      "sha256": "1dd488328d6cc1a3109490af5a7a7814990771ad970b16cf678d97f79edd3869",
+      "size": 3967
+    },
+    {
+      "path": "src/ombrebrain/autorecall/client/ob_gateway.py",
+      "sha256": "41e1d1e4e45412e9b2b83ca587d77584638516a871a125d50444b77ad6580ef6",
+      "size": 21083
+    },
+    {
+      "path": "src/ombrebrain/autorecall/client/ob_hook.py",
+      "sha256": "975849110fda95135a2cf48e2eb62637639797c06a65f1ab8fa06d1745971ba0",
+      "size": 36570
+    },
+    {
+      "path": "src/ombrebrain/autorecall/client/ob_relay.py",
+      "sha256": "ee431ed2bc0a9101fdb16dc79ea48b144074f3c64f420c71ad8a3f9b6a48a610",
+      "size": 9712
+    },
+    {
+      "path": "src/ombrebrain/autorecall/lexical.py",
+      "sha256": "f14622cdd52ce8c70546cc1e0bf779493132418815810130b894ab15e0176db0",
+      "size": 2853
+    },
+    {
+      "path": "src/ombrebrain/autorecall/privacy.py",
+      "sha256": "71636f419acd15de4effd153e09192ea2c31486e36aacd50cf80189b50fe3b11",
+      "size": 2016
+    },
+    {
+      "path": "src/ombrebrain/autorecall/service.py",
+      "sha256": "31f043bb8e1d21072a4f7b2dda934b9a9d9cb947a4ba946cf47d84d36c17c234",
+      "size": 36967
+    },
+    {
+      "path": "src/ombrebrain/autorecall/transcript_store.py",
+      "sha256": "01f546e94a3cdf9a537156433b9f0777e6692213bc92d4d6ffd14120d5272df1",
+      "size": 24143
+    },
+    {
       "path": "src/ombrebrain/domain/__init__.py",
       "sha256": "b433ee5d483442b75b7b05f0c3164f21c1d77ab0c6cddf34d28e05e639d964d6",
       "size": 710
@@ -182,8 +237,8 @@
     },
     {
       "path": "src/ombrebrain/eventsourcing/__init__.py",
-      "sha256": "5384bfdb2df380b6557cc7a71d16891415bccaa87699406e236f752c6415389f",
-      "size": 35
+      "sha256": "adb4363453a458006ef8367af2e312ea85476790c84185b7fbcf5964027894ea",
+      "size": 37
     },
     {
       "path": "src/ombrebrain/eventsourcing/footprint.py",
@@ -377,8 +432,8 @@
     },
     {
       "path": "src/ombrebrain/retrieval/bucket_scoring.py",
-      "sha256": "ccaaf551984bb3ee434ca905e3841b4c30ab61a284544e7b709d634dff7d9254",
-      "size": 5421
+      "sha256": "12414aacaa1d100df126ff010d7c5d8fbb61d2628a749674aa1be24ffb8bf17a",
+      "size": 6524
     },
     {
       "path": "src/ombrebrain/retrieval/context.py",
@@ -391,9 +446,19 @@
       "size": 1234
     },
     {
+      "path": "src/ombrebrain/retrieval/hop.py",
+      "sha256": "c071fcec1bde41a708c393019e079f2cde9d7edbb5c5323242e3a88d975792a1",
+      "size": 7697
+    },
+    {
       "path": "src/ombrebrain/retrieval/planner.py",
       "sha256": "6c07dfb3bdb979ec7f2179c181081166c5bcb85ac6d386373b7b0961ced9c712",
       "size": 3253
+    },
+    {
+      "path": "src/ombrebrain/retrieval/rerank.py",
+      "sha256": "c58bafe7448b46bf827c943ed99a76f1a0977fa434bbc317928b0ebf5e93eda2",
+      "size": 3596
     },
     {
       "path": "src/ombrebrain/retrieval/scoring.py",
@@ -422,13 +487,13 @@
     },
     {
       "path": "src/ombrebrain/storage/attribution.py",
-      "sha256": "214a36223fcd435316a7a67e4f923b4b9ee90ac5caa848948f8bb5b0819fccd6",
-      "size": 12452
+      "sha256": "26e7df336e253f6d8df9449ed37d76e7a4ca57d02e9ad03a2b801722a5c900c0",
+      "size": 12451
     },
     {
       "path": "src/ombrebrain/storage/backup_archive.py",
-      "sha256": "838d6c769bc7073e5da2e06dc96eea44438bdda0e58ad6fdbf6c8cef07a2f453",
-      "size": 36522
+      "sha256": "a7fff7cd1f10ee8296865699a0cfce9087d97d8497af0b1c046ac6fefb5964fb",
+      "size": 38297
     },
     {
       "path": "src/ombrebrain/storage/bucket_paths.py",
@@ -437,8 +502,8 @@
     },
     {
       "path": "src/ombrebrain/storage/embedding_outbox.py",
-      "sha256": "71a41053d8cffd1f9105ad6972d3c6b3b1926ad1391b6e1ef7d10dea5494a90b",
-      "size": 49079
+      "sha256": "341f0cac9ed127ccae1de1490c7518d4963679bb5eac79b8710003548ab2229a",
+      "size": 58573
     },
     {
       "path": "src/ombrebrain/storage/letter_lock.py",
@@ -469,6 +534,11 @@
       "path": "src/ombrebrain/storage/relation_store.py",
       "sha256": "b8327824a13c81272dc22021a83632e298ebfaa93c71049fcb68db85a70eb062",
       "size": 12785
+    },
+    {
+      "path": "src/ombrebrain/storage/situation.py",
+      "sha256": "386c763bb3b553d7bc7da044b7376fc99e202833cf1b4b1701330a4386db4a0f",
+      "size": 10802
     },
     {
       "path": "src/ombrebrain/storage/source_store.py",
@@ -502,8 +572,8 @@
     },
     {
       "path": "src/ombrebrain/them/service.py",
-      "sha256": "1c62cfe54faa2dc59f492329074cc2e85bfa55253d82b482727022e0fffb7954",
-      "size": 57165
+      "sha256": "88d78c048d6806d4b162f292136e7e286f4709ca1415ab9cf8c8517cbfe921c1",
+      "size": 57172
     },
     {
       "path": "src/ombrebrain/them/store.py",
@@ -537,8 +607,8 @@
     },
     {
       "path": "src/ombrebrain/you/service.py",
-      "sha256": "2d6800c9ffc0fd18f22f8d96c5da827fae857ffed8de970272423e459ebae54a",
-      "size": 35382
+      "sha256": "5dd01131dee7824e8dceb33d2f2279d07be751b996fd08eebd0b1e59f184fb7b",
+      "size": 36206
     },
     {
       "path": "src/ombrebrain/you/store.py",
@@ -547,8 +617,8 @@
     },
     {
       "path": "src/ombrebrain/you/tool_gate.py",
-      "sha256": "981173e4998ab983bbd8157cd44e938a8ed15ffe8d3c7a58059c432eb793d321",
-      "size": 4750
+      "sha256": "e6ef41b163a9ae1384181f24f701cfb81bbe36974401ac2a18777f87dc78148c",
+      "size": 4760
     },
     {
       "path": "src/reclassify_api.py",
@@ -562,13 +632,13 @@
     },
     {
       "path": "src/server.py",
-      "sha256": "02107c88da366840c08b98bf8493910c57fb01f7cede781d431d187c914b83ed",
-      "size": 80622
+      "sha256": "32978865a641df938b5ac75bead4a4c7db42a4450199407e0b7d69416e72ed6a",
+      "size": 86221
     },
     {
       "path": "src/server_app.py",
-      "sha256": "47f7e086a68d5ae4e5cfb324fd21af0d638cf2ba5866b2bcd0db4cfa2d0cab8f",
-      "size": 29333
+      "sha256": "64358758bcc317dd37221d0708152f731afe74bc6d968e6a94ba328a7d554216",
+      "size": 32154
     },
     {
       "path": "src/tools/__init__.py",
@@ -587,8 +657,8 @@
     },
     {
       "path": "src/tools/_runtime.py",
-      "sha256": "95dfc9f6f2d5ecdb989c20c9c38f6f63fe7d2b3c679609034bd5e64c3f1768ec",
-      "size": 6776
+      "sha256": "2a85d02b6a5194319971809da482e70f5ee2f856e9baf7374099dab3914318d8",
+      "size": 6998
     },
     {
       "path": "src/tools/anchor/__init__.py",
@@ -597,13 +667,13 @@
     },
     {
       "path": "src/tools/anchor/core.py",
-      "sha256": "836d1b8646ff13b78511ee6db3bae7d40ba2d79e70787e8206a5b406d001b390",
-      "size": 9882
+      "sha256": "276e728b2ce35b1d71e1fce7f76f2f448bd1a3f74e459c44e637d307f9d1d03d",
+      "size": 10073
     },
     {
       "path": "src/tools/breath/__init__.py",
-      "sha256": "4f22c2285bfbbc0ed19c08762eed5d9b3ebb6951634429131d42c65948dab955",
-      "size": 8912
+      "sha256": "27713145ebcd50a4c6fdf1e00e062b1fc11dfb69b66a4030087c03c923cb6de7",
+      "size": 10081
     },
     {
       "path": "src/tools/breath/_date_range.py",
@@ -617,8 +687,8 @@
     },
     {
       "path": "src/tools/breath/_verbatim.py",
-      "sha256": "3334eea2a5f2f008d9331338ef046acc4a2cc4beead61ca63e088b9db50cefc9",
-      "size": 3823
+      "sha256": "47a1fec7412a7b1a48ea675f4ad1b1711f2f97b92aae10cc79d7ee7b2d066ced",
+      "size": 3039
     },
     {
       "path": "src/tools/breath/catalog.py",
@@ -637,18 +707,18 @@
     },
     {
       "path": "src/tools/breath/search.py",
-      "sha256": "f1b0b2f5f746ddcc493ff21bd920e3cc1ddde03ada93ac5f1085734570f80ed5",
-      "size": 21914
+      "sha256": "499e44a5a0efed4d3909f8ba5ff2f7f69f5231d41d144e48e0a0170a6f53ee2e",
+      "size": 28887
     },
     {
       "path": "src/tools/breath/surface.py",
-      "sha256": "62bcbf126ab3f096a57eda77c48c3adaf98cff2aedef0bcfed0a3c84427caefa",
-      "size": 25485
+      "sha256": "cae49956986205988f4227e01995895abe34bd1c4332fbef7413e7672bfa43f1",
+      "size": 29028
     },
     {
       "path": "src/tools/dream/__init__.py",
-      "sha256": "a2eb9d95e2c511f1abf3ab12a507882d05b9f0afcee8ecf2d21c0b945c1f7821",
-      "size": 4500
+      "sha256": "a369518266529691a327fd2d31bc610a78c4d7010fc29cffd0c7e5887ea823fc",
+      "size": 5158
     },
     {
       "path": "src/tools/dream/candidates.py",
@@ -662,13 +732,13 @@
     },
     {
       "path": "src/tools/dream/hints.py",
-      "sha256": "27ab9a6ae86c6549b815fd5b3dcbd7b79d5ebbb72dc83f5f8e93de755832b0f5",
-      "size": 14380
+      "sha256": "7eec684cc08ef2c68a3f0da1caa063c9f8983a67e210d87ed8b99844a211addc",
+      "size": 19701
     },
     {
       "path": "src/tools/dream/output.py",
-      "sha256": "ad37ee52e158ac10925cdaf02a9e16a2e61f91bad83ac5f74bfddb67ac46a609",
-      "size": 25319
+      "sha256": "56c5276033d390bf90b4a9da8a2cc471aff876932c73eec91fa2dc007946a338",
+      "size": 25487
     },
     {
       "path": "src/tools/grow/__init__.py",
@@ -687,13 +757,13 @@
     },
     {
       "path": "src/tools/grow/shortpath.py",
-      "sha256": "d1fc6863b006b99a0f45d030ee3c465dcde530478c96d07ff06cc5b3e8f23fb6",
-      "size": 3367
+      "sha256": "eed82d3570bb2e764069ed6dabd89dc2d8863248362c9494a5c0da946566f7cf",
+      "size": 3648
     },
     {
       "path": "src/tools/hold/__init__.py",
-      "sha256": "72de6e2c8a2d34b2382bc532dc1838762c6e77a641d8a67a81756466e1260484",
-      "size": 13894
+      "sha256": "37aa37dd3e742c85fdd0c4f395ecd39dbbffa6a02a1ff8ec8e0c03d5a0f15dd9",
+      "size": 16585
     },
     {
       "path": "src/tools/hold/core.py",
@@ -717,8 +787,8 @@
     },
     {
       "path": "src/tools/i/core.py",
-      "sha256": "f048160cbccf668fcefdeb63ffbcc26fb233943ae5b3e317004044742c2a54e3",
-      "size": 26729
+      "sha256": "ce87c985f43ae3159d95762506eddb8e8620b298a4d335cf9e6234571793deea",
+      "size": 28831
     },
     {
       "path": "src/tools/plan/__init__.py",
@@ -727,8 +797,8 @@
     },
     {
       "path": "src/tools/plan/core.py",
-      "sha256": "785b2788f4528de882506754db5cbcc15b34032d9cb030acc8f96c3b7ee88e1a",
-      "size": 23184
+      "sha256": "74e727b63a201897537602647bcb86e5eecc477e2fc55a915e69d7be188cb38c",
+      "size": 23509
     },
     {
       "path": "src/tools/them/__init__.py",
@@ -762,8 +832,8 @@
     },
     {
       "path": "src/tools/trace/core.py",
-      "sha256": "37eb17d3a4b0cf8f2b4d343fb433f1e6a4ed4c1f9cd12a11fc6a18e6a6e149df",
-      "size": 37743
+      "sha256": "071b5f083871c696bbe6de0d14a1d1e7fef72f7df1b4afd23fcebb6d1d269498",
+      "size": 38819
     },
     {
       "path": "src/tools/you/__init__.py",
@@ -772,38 +842,43 @@
     },
     {
       "path": "src/tools/you/core.py",
-      "sha256": "3c7cff7a5a5d871340d661f409fca9bbfd31439d1d1e2e001572cb227056c185",
-      "size": 1996
+      "sha256": "de35780c5956f2bdccb97bb7ebd059260865f7c1c000b89514587358e4e860f3",
+      "size": 2597
     },
     {
       "path": "src/utils.py",
-      "sha256": "79d55ee108fb7f2bf05ab2317d47a00cc09369ac149f6bc90c223839c1087efa",
-      "size": 54643
+      "sha256": "be0df9aae508098244fa0de7744c32bb2bcf3392ec9437b4a6ff629d84c8bc02",
+      "size": 55370
     },
     {
       "path": "src/web/__init__.py",
-      "sha256": "ae65f7e5500dfc63cb2ac7070114a3d8240e9cda1bd77894047b76e3ef8a9f29",
-      "size": 2342
+      "sha256": "ccbdce90542c6ae5abf50d6636a7f827c9dc3f6abb5fc5e2c296ed25ce1865ab",
+      "size": 2412
     },
     {
       "path": "src/web/_shared.py",
-      "sha256": "fa699d0e6aa78e94a29ffe5fe267fac7da3dc353b043cc3a721b15344eb29b22",
-      "size": 42682
+      "sha256": "4da5ac00cfdeddc2eac236915b8b87e7b02ed85784a0bca1eecbd4d17331e866",
+      "size": 52343
     },
     {
       "path": "src/web/auth.py",
-      "sha256": "ddc3fa8d6ce3653f53f2920fc9d5df01eb5e34b85ed928cde0ff0da97f4f5be7",
-      "size": 22690
+      "sha256": "b7c90ee65c0b21773bf725bdb2ae1695d93f1d6743d09a8d30d79dcc9a695b71",
+      "size": 40978
+    },
+    {
+      "path": "src/web/autorecall.py",
+      "sha256": "91803ef882cc1827e9eb25ce8cca39b44016ac8482a7beef231fdb43a5944c81",
+      "size": 19586
     },
     {
       "path": "src/web/buckets.py",
-      "sha256": "3373bcefe3aa9c60bb9194f0a74b57536af686d26f0b08f6b1d24a2b7af3a753",
-      "size": 55342
+      "sha256": "7d2a59b3125dc82ad1fe78207538401ba278f74a841ff08c882e9d6cf5354f3b",
+      "size": 50745
     },
     {
       "path": "src/web/config_api.py",
-      "sha256": "5e99ac9704c1feb3696e761360b731203f14dcb872bc4d78bf87713a3b28cd63",
-      "size": 73932
+      "sha256": "e3c9502c09070471243a163da920734decc83fe78a5b62fd1e6dda127c3d7ae1",
+      "size": 77559
     },
     {
       "path": "src/web/dashboard.py",
@@ -817,8 +892,8 @@
     },
     {
       "path": "src/web/github.py",
-      "sha256": "204f8849359c812401cea5f670354e076e604fc6aeb5ebb3d3e6b71f49dfa2d5",
-      "size": 21391
+      "sha256": "a5e6cd2a81926f5a5c3d52ae0a1d9907fcb1eedb439a5d577cdc7f427c0a08b5",
+      "size": 29812
     },
     {
       "path": "src/web/hooks.py",
@@ -837,18 +912,18 @@
     },
     {
       "path": "src/web/meta.py",
-      "sha256": "34a42d611ca96ed25a4deee880ba7af4f1472c8518d28b4ae16a89e8561c4148",
-      "size": 68441
+      "sha256": "7f46bca9a3894189084fd35098b3ec5151d03ac100da51f6e0148fca8da184ad",
+      "size": 69921
     },
     {
       "path": "src/web/oauth.py",
-      "sha256": "7191ae440c72f380b7613cca74dfe5ce77c1053f7b6f347df3a75d1e2042826c",
-      "size": 60971
+      "sha256": "b8177113a693b1c9fb8aefbf32fdb4abea1f74e06d353dd0921cf91d436c8b84",
+      "size": 62641
     },
     {
       "path": "src/web/ollama_local.py",
-      "sha256": "0fde68654df17457db9879a13b3a22adb40f03da7f05b109d2dd2e6dba583361",
-      "size": 28015
+      "sha256": "feb908e3efe44f7b37f20ca73b182f28eae731c1f404746b590b9a6d2880aa54",
+      "size": 28372
     },
     {
       "path": "src/web/onboarding.py",
@@ -872,8 +947,8 @@
     },
     {
       "path": "src/web/system.py",
-      "sha256": "c9947e27b0b949f490a30acf0311ec5568b0a6efef087ef250b8bfe14c6c6c48",
-      "size": 57980
+      "sha256": "26a65b2a7e7928871bde4a2cd78fe501f9f08729c4d37e70b0a024e47602b6e9",
+      "size": 58535
     },
     {
       "path": "src/web/them.py",
@@ -897,5 +972,5 @@
     }
   ],
   "rollout_strategy": "single-node",
-  "version": "3.6.14"
+  "version": "4.1.4"
 }

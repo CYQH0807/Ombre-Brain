@@ -50,25 +50,29 @@ def test_desktop_management_api_first_run_and_authenticated_flow():
 
         assert client.get("/api/update-info").status_code == 401
 
-        auth_before = client.get("/auth/status")
+        # Exercise the code path deliberately when CI supplies a token, even
+        # when Docker presents local published-port traffic as the gateway.
+        setup_headers = {"X-Forwarded-Proto": "http"} if SETUP_TOKEN else {}
+        auth_before = client.get("/auth/status", headers=setup_headers)
         assert auth_before.status_code == 200
         assert auth_before.json() == {
             "authenticated": False,
             "setup_needed": True,
+            "setup_requires_code": bool(SETUP_TOKEN),
         }
 
         protected_before = client.get("/api/config")
         assert protected_before.status_code == 401
 
-        setup_headers = (
-            {"X-Ombre-Setup-Token": SETUP_TOKEN} if SETUP_TOKEN else {}
-        )
         if SETUP_TOKEN:
             remote_without_token = client.post(
                 "/auth/setup",
                 json={"password": "docker-audit-password"},
+                headers=setup_headers,
             )
             assert remote_without_token.status_code == 403
+            assert remote_without_token.json() == {"error": "Setup code required"}
+            setup_headers["X-Ombre-Setup-Token"] = SETUP_TOKEN
 
         weak_password = client.post(
             "/auth/setup",
@@ -304,8 +308,12 @@ def test_desktop_management_api_first_run_and_authenticated_flow():
         # 要的就是 404。3.2.0–3.3.0 期间它是信件连接器，那时 GET 拿的是 406
         # （streamable-http 只接受 POST + JSON Accept）。
         assert client.get("/mcp-extra").status_code == 404
-        # 主连接器仍在，GET 拿 406 而不是 404
-        assert client.get("/mcp").status_code == 406
+        # 主连接器仍在：无状态模式下 GET 回 405（Allow: POST），不是 404。
+        # 以前这里是 406（Accept 不含 event-stream 时），#106 起由
+        # MCPStatelessGetShim 统一回 405，不再挂空 SSE 流。
+        mcp_get = client.get("/mcp")
+        assert mcp_get.status_code == 405
+        assert "POST" in mcp_get.headers["allow"]
 
         invalid_transport = client.post(
             "/api/transport",

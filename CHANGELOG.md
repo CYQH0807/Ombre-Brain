@@ -2,6 +2,272 @@
 
 本项目版本号见根目录 `VERSION` 文件，Docker 镜像 tag 与之对应（`p0luz/ombre-brain:<VERSION>`）。
 
+## 未发布
+
+- Dashboard 首次设密可直接在浏览器完成。回环直连可免码。通过容器宿主端口访问时，免码还要求声明回环绑定且请求来自默认网关。两种方式均校验回环 Host 和转发头。其余连接可把启动日志中的一次性设置码或已配置的 `OMBRE_SETUP_TOKEN` 填入引导。密码保存后，随机设置码立即失效。
+- `/auth/status` 在还没设口令时多返回一个字段 `setup_requires_code`（这次请求不带设置码能否直接设密），引导据此显示设置码输入框；已设口令后仍只返回原来两个字段。
+- 自动召回的客户端脚本（`ob_hook.py`、`ob_gateway.py`、`ob_client.py`、`install.py`）打开网址前校验协议，只允许 `http` / `https`，其他协议按连不上处理、不影响对话。因为 `ob_hook.py` 内容有变，已安装钩子的用户会在面板看到一次「钩子脚本过期」，重装即可。摘要算法和取值不变。
+- 依赖安全更新：`pyjwt` 2.14.0 → 2.15.1（PYSEC-2026-4141 / PYSEC-2026-4183），`certifi` 2026.7.22 → 2026.11.20（PYSEC-2026-4320）。整体索引快照不动，只在新增的 `uv.toml` 里对这两个包单独放宽日期，其余依赖未变。
+
+## 4.1.4
+
+- 升级提示（口令放在 `OMBRE_DASHBOARD_PASSWORD` 的部署）：请先升级并重启一次，再改口令重启。升级后第一次启动只记录当前口令、不撤销任何登录；如果在升级的同一次重启里已经换了口令，请停掉服务，删除数据目录（Docker 为 `/app/buckets`）里的 `.dashboard_sessions.json` 和 `.dashboard_mcp_tokens.json`，再启动；用静态 MCP Token 的，再到设置页重新生成。
+- 修复来源识别：登录、OAuth 授权、密保恢复、OAuth 动态注册、autorecall 和 hooks 的按来源限流，过去在可信反代后面取 `X-Forwarded-For` 的第一段。nginx `$proxy_add_x_forwarded_for` 这类追加写法会把客户端自带的值留在第一段，每次换一个假地址就永远不被锁，只剩全局每分钟 60 次兜底。现在从右往左跳过 `OMBRE_TRUSTED_PROXY_CIDRS` 里的地址，取第一个不可信的地址；多条 `X-Forwarded-For` 头按顺序合并，认得带端口和 `[IPv6]:端口` 的写法，遇到认不出的值就停，不再往左看。
+- 按 Cloudflare 文档，请求已带 `X-Forwarded-For` 时 Cloudflare 会追加访客地址，所以内置 Tunnel 下旧版同样能这样绕过锁定。这一条按文档推断，未在真实 Cloudflare 边缘实测。
+- 直接连接方是 IPv4 映射的 IPv6 地址（如 `::ffff:127.0.0.1`）时，过去不算可信代理；现在和链里的地址一样按对应的 IPv4 比对可信网段。这个判断各处共用，所以这种对端带来的 `X-Forwarded-Proto` / `X-Forwarded-Host` 现在也会被采信（Origin 校验、会话 cookie 的 Secure 标记、OAuth 元数据地址），待遇和 `127.0.0.1` 相同。OB 自带的 uvicorn 监听 `::` 时只收 IPv6 连接，这种对端只出现在自行改成双栈监听之类的环境里，影响很小。
+- 照 README 用 `proxy_set_header X-Forwarded-For $remote_addr;` 覆盖的部署，取到的地址不变。`X-Forwarded-Proto` / `X-Forwarded-Host` 仍取第一段，不变。
+- 兼容影响：会追加 `X-Forwarded-For` 的上游（CDN、云负载均衡、公司代理）不在可信列表里时，升级后取到的是上游节点地址，走同一节点的人共用一把锁（可用性下降，不是安全下降；旧版在这种形状下取到的是能伪造的值）。按推荐顺序处理：改走内置 Tunnel；或先让源站只接受你自己账号的回源（例如 Cloudflare Authenticated Origin Pulls），再把回源网段加入 `OMBRE_TRUSTED_PROXY_CIDRS`，或在 nginx 配 `real_ip` 后用 `$remote_addr` 覆盖。没有这个前提就信 CDN 公共网段，等于信这家 CDN 的所有租户。细则和改了也解决不了的情况见 `docs/OPERATIONS.md`「来源识别（4.1.4）」。
+- 密保恢复限流按来源摘要计数，升级前的旧记录最多 15 分钟自然过期，全部来源合计 20 次的总额照算，不需要迁移。不新增环境变量。
+- 2026-11-06 验证：新增 35 项，其中 20 项修复前失败；全库 3407 passed、120 skipped、0 failed（断网沙箱，Python 3.10）。ruff 通过，bandit 结果与改动前相同（仍是 autorecall 客户端与 openwebui 的原有 10 条）。未在真实 nginx 和 Cloudflare 边缘上实测；镜像构建、Docker 套件和浏览器验收见本节末尾。
+- 修复环境变量口令换了不撤旧授权：过去改 `OMBRE_DASHBOARD_PASSWORD` 再重启，旧的 Dashboard 会话、MCP 访问令牌和刷新令牌（一年有效）照样能用，刷新令牌还能接着换新令牌；删掉这个变量后也一样。现在 HTTP 进程开始接请求前，比对 `.dashboard_auth.json` 里的口令指纹（新键 `environment_password_fingerprint`，加盐 PBKDF2，和文件口令同一种算法）；换了值，或者在环境变量口令与文件口令（含未设密）之间切换，就先撤销全部会话、令牌和待兑换的授权码，再记下新指纹。stdio 进程不判断。
+- 同时作废 `config.yaml` 里的静态 MCP Token（`mcp_token`）：拿着旧口令登录过的人可以事先在设置页生成一把、再把鉴权模式存成共存或 Token 模式，换口令重启后照样能连 `/mcp`。还要用的请到设置页重新生成。纯 Token 模式下，撤销的那次启动里重新生成之前 `/mcp` 一律拒绝；没重新生成就又重启的，会按原有的兜底退回 OAuth 模式（启动时在 stderr / 容器日志里打一句提示，不带时间和级别，不进 `server.log`，Dashboard 日志页看不到），`/mcp` 改走 OAuth 授权，到设置页重新生成静态 Token 后再重启一次才回到 Token 模式。环境变量 `OMBRE_MCP_TOKEN` 不动，设了时日志提醒一并更换。在 Dashboard 里改文件口令的流程不变，不作废静态 Token。
+- OAuth 客户端注册、密保不动；别人用旧口令登录期间改过的其他设置不会被撤回。撤销前把内存里的客户端注册落盘一次，老版本留下的、靠刷新令牌推断为已授权的注册不会因为令牌被撤而降成待激活。撤销后 MCP 客户端需要重新授权。
+- 监听端口还被旧进程占着时跳过核对并打 ERROR，避免旧进程把撤掉的授权写回磁盘；这个探测只看得见同一网络命名空间里的同一个监听地址，Docker / K8s 下换口令前请确认旧容器已停。试绑和 asyncio 一样跳过建不了 socket 或报 EADDRNOTAVAIL 的地址族。撤销或记录写盘失败时打 ERROR、下次启动再撤。设了环境变量口令而 `.dashboard_auth.json` 读不了时，按换过处理，修好之前每次启动都撤；没设时跳过。细则见 `docs/OPERATIONS.md`「环境变量口令轮换（4.1.4）」。
+- 没设环境变量口令的部署：升级后第一次启动也会在 `.dashboard_auth.json` 写入 `environment_password_fingerprint: null`（还没设密的全新安装会因此新建这个文件，仍要求设密），之后不再改写；每次 HTTP 启动会试绑一次监听端口。
+- 2026-11-06 验证：新增 33 项，修复前全部失败；全库 3440 passed、120 skipped、0 failed（断网沙箱，Python 3.10），改动前就有的测试逐条对比没有一条变化。真进程端到端（断网沙箱、临时数据目录、`python src/server.py`）：口令 A 登录并走完 OAuth，同口令重启不撤；旧进程未退时另起口令 B 的进程，跳过核对并因端口占用退出；用 A 的会话把鉴权模式存成共存并生成静态 Token，换成 B 重启后旧会话失效、旧访问令牌 401、旧刷新令牌 400 `invalid_grant`、那把静态 Token 401，口令 A 登录 401、B 200，客户端注册仍为已授权；`.dashboard_auth.json` 被截断时换口令，旧会话同样失效。ruff 通过，bandit 与改动前相同。未做 claude.ai 真实重新授权；镜像构建、Docker 套件和浏览器验收见本节末尾。
+- 修复启动早期的提示抢先配置日志：`mcp_auth_mode` 为共存（hybrid）或 Token 模式而静态 Token 为空时，`load_config()` 在日志初始化之前用根 logger 的 `logging.warning()` 打了一句提示，Python 因此先装上默认的日志配置，随后 `setup_logging()` 的配置整个落空：日志格式退回 `WARNING:root:` 的默认样子，INFO 一条都不打，数据目录 `.logs/server.log` 不再写，Dashboard 的日志页也就不再更新。配置文件解析失败、用了旧变量名 `OMBRE_API_KEY` / `OMBRE_BASE_URL` / `PASSWORD`、Render 旧配置迁移失败时同样如此。这是旧问题，但上面换环境变量口令会清空 `config.yaml` 里的静态 Token，用共存或 Token 模式的部署换完口令后每次启动都会落进去，所以一并修了。现在 `utils.py` 里这几句提示改走模块 logger：日志初始化之前直接写到 stderr（只有提示原文，不带时间和级别），之后的日志配置照常生效。Token 模式没配密钥时退回 OAuth 的行为不变。
+- 2026-11-06 验证：新增 2 项（共存、Token 两种模式，子进程里照 `server.py` 的顺序先 `load_config()` 再 `setup_logging()`），修复前都失败；按 `server.py` 实际导入走一遍，修复前根 logger 级别停在 WARNING、没有文件 handler、stderr 是默认格式，`server.log` 为空；修复后和 OAuth 模式一样拿到 stderr 与文件两路、INFO 写进 `server.log`，提示仍在 stderr。全库 3442 passed、120 skipped、0 failed（断网沙箱，Python 3.10），改动前就有的测试逐条对比没有变化。ruff 通过，bandit 与改动前相同。
+- 三项另在本机 Docker 上验过：无缓存镜像构建；照 CI 的参数跑 Docker MCP 集成套件 90 passed、Web 管理套件 1 passed；在容器里手工验收：可信反代追加写法下每次换伪造的 `X-Forwarded-For` 仍按真实地址锁定；换口令重启后旧会话失效，旧访问令牌和那把静态 Token 401，旧刷新令牌 400 `invalid_grant`；共存模式静态 Token 被清空后再重启、Token 模式退回 OAuth 后再重启，启动日志格式正常，INFO 照常写进 `server.log`，Dashboard 日志页看得到。浏览器打开 Dashboard（登录页和登录后的主界面正常、控制台无报错）是在第三项之前做的，之后没有重做。
+- Python 3.12.13（容器里照 CI 的步骤跑，断网、非 root，不是 GitHub 的 runner）：全库 3461 passed、1 failed、100 skipped，覆盖率 78.63%（门槛 60%）；ruff 通过，bandit 仍是原有 10 条。挂的一条是 `tests/test_auth_resource_exhaustion.py::test_public_pbkdf2_verification_does_not_block_event_loop[/auth/recover-body1-_verify_security_answer_for_rotation]`，4.1.3 上同样挂：`/auth/recover` 在调校验之前先在线程里做一次 SQLite 同步写，本机 Docker 的临时目录上要 14–36ms，超过测试给的 10ms；把临时目录放到内存盘，两边都过。其余测试和 4.1.3 逐条对比没有变化。
+- 已知：Token 模式下撤销时，日志里写的 MCP 令牌个数会少算（实测写 0，令牌文件里其实清掉了 1 个访问令牌和 1 个刷新令牌），撤销本身不受影响。
+
+## 4.1.3
+
+- 设置或修改密保必须验证当前密码，保存时拒绝已过期的凭据版本；首次设密和设置页同步支持验密。
+- 密保恢复改为独立持久限流，恢复尝试不再消耗登录额度，重启不能清空恢复额度；存储故障时拒绝恢复请求。规则及兼容说明见 `docs/OPERATIONS.md`。
+- Ollama 安装包强制 HTTPS，每次重定向在请求发出前验证目标，保留固定版本哈希校验；自定义镜像也不能降级为 HTTP。
+- 2026-11-02 验证：认证、下载及前端定向检查 260 passed；无缓存镜像构建、浏览器页面、真实 HTTP 恢复与旧会话撤销通过，容器重启后恢复限流仍生效且正确密码可登录。跳转目标拦截使用真实 urllib 跳转处理器和模拟网络传输验证，未安装真实程序。
+- 全库快速检查 2867 passed、100 skipped，仍停在此前跨夏令时日期断言失败；未修改该断言。密保仍可单独作为恢复凭据，一次性恢复码迁移不在本次范围。
+- 修复 #134：Markdown 导入时模型返回空白（无 choices、null、空串）不再当成合法空提取，该分块计为失败并记录分块序号；合法 `[]` 仍为成功。
+- 修复 #139：grow 短内容（<30 字）打标失败时改为与 hold / grow items 一致，用本地中性元数据保存原文并提示；存储失败照常报错。长内容拆分失败的行为不变。
+- 2026-11-04 验证：新增回归在修复前 11 项失败；修复后全库 3320 passed、101 skipped，唯一失败仍为原有跨夏令时日期测试。
+- GitHub 备份：同步记录落盘到 `<buckets_dir>/_github_sync_state.json`（按 repo/branch/前缀区分，不上传、不进桶列表和导出），保存设置或重启后不再显示「从未」；恢复时间单独记录，不覆盖上次上传成功时间。
+- GitHub 自动同步改按到期时间调度：启动时已过期或无记录立即同步，未到期只等剩余时间；失败后最多 30 分钟重试。修复服务常被系统杀（如 Android）时自动同步可能一直不执行的问题。
+- 重新生成 `update_manifest.json`，修复 4.1.x 提交后清单与代码不一致导致热更新会中止的问题。
+- 2026-11-04 验证：新增 17 项，其中 12 项修复前失败；全库 3337 passed、101 skipped，唯一失败仍为原有跨夏令时日期测试。未做真实 GitHub 与 Android 实机验证。
+- 修复 #137：历史导入记录失败分块索引并持久化，续传时先重试失败分块，不再跳过；重放依靠精确正文去重，不产生重复桶。旧状态文件兼容。Dashboard 仍无续传入口，续传走接口。
+- 修复 #84：桶详情接口按逻辑信件身份输出 `can_pin`，Dashboard 不再对信件显示必然失败的钉选按钮；直接请求仍返回 403。
+- 修复 #82：`trace(restore=True)` 可在同一次调用中原子修改 `resolved` / `importance`；只恢复而下一轮仍会被归档时，返回中给出提示。不自动清除结案状态。
+- 修复 #117：单条向量任务放弃阈值默认改为 10（设 0 恢复永不放弃）；整轮全部失败时按 5→10→20→40→60 分钟退避，任一次成功恢复正常节奏，不停止自愈重试。新入队内容不被失败条目的冷却阻塞。
+- 2026-11-04 验证：新增 24 项，其中 22 项修复前失败；提交后全库 3361 passed、101 skipped，唯一失败仍为原有跨夏令时日期测试。原「单条毒数据不触发熔断」测试改为验证单条全失败会冷却、新入队内容仍立即处理。前端钉选按钮用 Node 渲染测试验证，未做浏览器与真实向量供应商验收。
+- #126 建议一：MCP 工具 breath（无 query）与 dream 返回非空时，末尾追加一行「已在本次对话历史里、同一对话可用 breath_search 检索」的说明，减少把返回存进历史的客户端反复调用造成的重复计费。追加在截断之后，不占正文预算；空结果、错误、breath_search / breath_advanced / SessionStart hook 与 HTTP 接口不追加。新增 `surfacing.reuse_hint`（默认 true，Dashboard 可关），关闭后输出与之前逐字一致。未开 `mcp.compact_tool_result` 时，结构化副本作为同一文本的副本也带这一行。
+- 2026-11-04 验证：新增 29 项，其中 15 项改动前失败；现有测试未改。全库结果：3390 passed、101 skipped，唯一失败仍为原有跨夏令时日期测试。未做浏览器人工验收。
+
+## 4.1.2
+
+- 注入正文快照与空结果重试记录分别限额，空轮次不再挤走仍需重放的正文；空请求重试继续返回原来的空结果。
+- 注入状态落盘时共享历史指纹前缀，保留分支差异；旧状态可读，写入时转换，HTTP 协议和数据库表结构不变。新编码的派生状态需由 4.1.2 或更新版本读取。
+- hook 回执的初始化、阶段重置、合并与淘汰使用短时跨进程文件锁，保留原子替换；普通请求只读取回执并刷新活跃时间，避免旧副本覆盖新回执。进程退出自动释放锁。
+- 2026-11-02 验证：新增 7 项回归，其中最初的长对话、压缩体积、跨进程回执 3 项在修复前均失败；自动召回全组 195 passed。全库快速检查 2854 passed、100 skipped，仍停在原有跨夏令时日期测试失败。
+- 同一份 100 轮共享前缀样本（1 条正文、99 条空结果）从 350,029 字节降为 10,775 字节，减少 96.9%，读回内容一致；此比例仅代表该样本。无缓存镜像、Dashboard 登录显示、MCP 检索与下载脚本通过；真实服务端及下载网关跑完 130 轮后首轮注入不变，容器重启后的完整末轮请求重放一致。
+- 回执并发已在 macOS、Linux 独立进程验证；覆盖 compact 后迟到回执、普通请求不重写状态及持锁进程退出。Windows 锁分支尚未真机验证；真实模型商缓存命中率未测。
+
+## 4.1.1
+
+- 修复 v2 自动注入共用全局锁导致慢会话阻塞其他会话；锁按注入作用域隔离，闲置后自动回收，同作用域仍串行准备快照。
+- 修复首轮快照写盘失败后当日 dream 额度未归还；网关和 hook 均跟踪本请求领取的额度。取消请求时先等待 SQLite 后台写入结束，保存成功保留额度，失败或 dream 未生成时归还。
+- 不更改存储格式、MCP 协议或客户端配置；进程被强制终止时的未提交额度恢复不在本次保证范围内。
+- 2026-11-02 验证：修复前新增的跨会话及两种入口写盘失败回归均失败；修复后相关测试 114 passed（含 9 项新增用例）。全库快速检查 2847 passed、100 skipped，停在 4.1.0 已记录的跨夏令时日期测试失败，未修改该断言。
+- 新镜像无缓存构建通过；全新隔离库的 Dashboard 登录与页面显示、下载脚本的 hook 去重和网关重放、鉴权 MCP 检索通过。dream 与取消写盘的异常测试使用替身，未调用真实模型商。
+
+## 4.1.0
+
+- 自动召回新增可选 v2 快照协议，旧客户端及备份兼容。历史注入、重试正文和记忆版本保存在现有模块库，设置容量上限并校验并发提交版本。
+- 新版网关按原消息位置重放历史注入，只为当前窗口缺少的记忆补充内容；工具续轮保持原有注入，首轮接续与召回共用预算，不再每轮改写 system。旧服务端保留旧模式。
+- Claude Code / Codex CLI / 旧 Gemini CLI 的 hook 只用实际输出后的回执去重；压缩或清空后更换阶段。主动 MCP 查询不受自动去重限制。
+- 使用条件、保留范围和复现入口见 `docs/AUTORECALL_PROTOCOL.md`。未宣称真实供应商缓存命中率或所有客户端真机兼容已验证。
+- 2026-11-02 验证：相关回归 105 passed；全库 3269 passed、101 skipped、1 failed。唯一失败是原有 `test_i_stall_diagnostics_report_days_for_an_old_offset_timestamp`：洛杉矶跨夏令时切换时，现有 naive 时间差把过去 5 天显示为 4 天；相关源码及测试未改。本次未放宽断言或更改时区。
+- 无缓存 Docker 构建及隔离虚构记忆库验证通过：Dashboard HTML / 登录 / 设置接口、镜像下载的 hook 回执去重、网关历史前缀重放、容器重启恢复快照、鉴权 MCP 主动检索。Dashboard 未做视觉验收；真实客户端压缩事件及模型商缓存仍待实测。
+
+## 4.0.0
+
+> testing 分支。主版本 +1：新增 Claude Code 自动召回整条链路（新的 HTTP 端点、新的模块库、备份格式多一个成员）。
+> 新功能默认关，旧配置不用改；旧备份照常可导入。
+
+### 新增 / Added
+
+- **Claude Code 自动召回**（默认关，Dashboard「设置 → 自动召回」开关；钩子脚本与安装说明见 `deploy/claude-code-hooks/`）：
+  - 开新窗口 / `/clear` / 压缩后：注入上一段对话最后 10 轮原文；当天第一次开窗附一次 dream（一天一次，dream 的见证按不同日期算，不会多刷）。
+  - 每句话：存下原文；每满 30 轮提醒正在聊天的模型考虑用 hold 存档（只提醒，不自动抽取）；
+    说到回忆语气词（记得 / 上次 / 之前 / 来着…）、Them 名册里的人名或面板上加的词时，注入最相关的一条记忆。
+    self / I（含候选）/ anchor 不出；没唤醒的句子不读库。
+  - 召回 = 字面（中文两字切词 BM25）与向量的 RRF 融合；**反向门**：两路前 2 名里有同一条才注入，否则不注入、交给模型自己 breath_search。
+    比的是名次不是原始分数，不受句长影响。离线评测：带回忆语气的问句 Hit@1 0.938；长度对齐的「需要 / 不需要记忆」各 60 余句上，需要的放行 90%、不需要的误放 10%。
+  - 原文存在 `<buckets_dir>/.autorecall/transcript.sqlite3`，原文与本会话新写的桶按相似度自动连线（分数照存，不设门槛）；随 ZIP 备份导出、导入时结构校验。
+  - 独立通道，不进 breath_search 的融合打分，不改任何普通记忆的召回分数。
+  - 新端点：`/autorecall/{session-start,prompt,stop,session-end}`（hook token 或 Dashboard 登录态，独立限流）；`/api/settings/autorecall`（面板读写，先写盘再生效）。
+  - 新配置段 `autorecall`（见 config.example.yaml）。
+  - **一键安装**：`curl -fsSL <OB地址>/autorecall/client/install.py | python3 - --url <OB地址>`（Dashboard 卡片里给出现成命令）。
+    先备份 `~/.claude/settings.json` 再只增改自己的四个钩子，可重复运行、可 `--uninstall`，最后自检 token 与开关。
+    客户端脚本放在 `src/ombrebrain/autorecall/client/`，由 `GET /autorecall/client/{name}` 提供下载（白名单：install.py / ob_hook.py / ob_relay.py / ob_client.py / ob_client.mjs / ob_gateway.py）。
+  - 上线前的行为审查与真机测试（Claude Code 2.1.295）修掉的问题：
+    - 「上一段对话」按项目目录（cwd）找，两个窗口 / 不同项目不再串；不知道目录就不接。
+    - dream 单独限时（`dream_timeout`，默认 8 秒），失败 / 超时 / 返回失败文案都不注入、不占当天额度、不拖垮接续原文；压缩不领当天 dream。
+    - 接续超预算时保留最新的几轮。补存的原文按发生时间排序。
+    - 只存真人发言：定时唤醒、子代理、SDK 发起的提问不存不召回；补存跳过压缩摘要。没有 prompt_id 时不再按内容去重（重复说的「继续」不会被吞）。
+    - 召回索引的指纹覆盖整份 metadata：桶改成 pinned / feel / 加信件锁后立即不再被召回。召回出错不吞掉 hold 提醒。
+    - 注入长度按 UTF-16 码元算（和 Claude Code 的 10000 上限一致）。
+    - Stop 钩子改为同步挂：后台钩子在会话退出时会被 Claude Code 杀掉，实测回复存不上。钩子本身不等，交给本地中继或脱离的子进程就返回。
+  - **本地中继** `ob_relay.py`：钩子按需拉起，只听 127.0.0.1、随机密钥鉴权，与 OB 保持长连接，闲置 30 分钟退出（`OB_RELAY=0` 关闭）。
+    实测跨境（RTT≈0.3s，ssh 隧道，不含 TLS）：发问钩子中位 657ms → 275ms；每轮存回复 ≈650ms → 44～98ms。
+- `surfacing.you_max_results`（默认 6，1～50）/ `surfacing.you_max_tokens`（默认 0 = 不限，0～40000，#124）：You 读回的
+  条数和 token 预算由用户在 Dashboard「设置」里定，热更新；模型传的 max_results 只能更少。写入允许一条认识长达 500 字，
+  原先写死的 160 token 连一条正常长度的中文认识都装不下。设了预算时，放不下的那条跳过、后面放得下的照常返回。
+
+  - **钩子体检**：钩子出错不卡对话，但不再「悄悄」——
+    - 面板显示开窗 / 提问 / 存回复 / 关窗各自最后到达的时间，断了标红给原因；
+    - 钩子出错写 `~/.claude/hooks/ob_hook.log`，并在下次连上 OB 时补报，面板可见；服务端处理失败也记一笔；
+    - `install.py --check` 按真实命令跑一遍四个钩子并确认 OB 收到（自检会话不入库）；安装时一并放一份 install.py 供离线自检；
+    - 本机地址（OB 在本机 / 本地中继）绕过系统代理（macOS 上 urllib 会把 127.0.0.1 也交给代理）；中继连远端 OB 时走系统代理隧道；
+    - 中继只是连不上 OB 时不再拉第二个中继（会留孤儿进程）。
+  - **参考开源记忆项目补的三项**（都不改打分）：
+    - 入库隐私过滤：`<private>…</private>` 整段不存；API key / GitHub token / AWS key / JWT / 私钥 / `Bearer …` / `password=…` 一类换成 `[REDACTED]`；
+    - 同一会话里同一条记忆只注入一次，第二次唤醒时换下一条（都注入过就不注入）；
+    - PreCompact 钩子：压缩前把本会话原文补存完整（复用 session-end，幂等）。重跑一键安装即可加上。
+  - **与客户端无关的接入协议** `docs/AUTORECALL_PROTOCOL.md`，以及给自制前端用的最小 SDK：`ob_client.py`（标准库）、`ob_client.mjs`（浏览器 / Node 18+），可从 OB 直接下载。
+  - **其他客户端**（接法汇总在 `deploy/clients/README.md`）：
+    - Codex CLI / Gemini CLI（旧版 `gemini` 命令；接替它的 Antigravity `agy` 钩子格式不同，另行适配）：`install.py --client codex|gemini`，挂开窗 / 提问 / 存回复三个钩子；地址和 token 写在钩子旁的 `ob_hook.env`（0600）。
+      Codex 装完要在 `/hooks` 里信任一次。本机按官方文档的输入字段跑通了安装、钩子和 `--check`；两家 CLI 本体尚未真机验证。
+    - **OpenAI 兼容记忆网关** `ob_gateway.py`（单文件、标准库）：能填 base_url 的聊天软件 / 自制前端指向它即可；流式边转发边拼全文，结束后存；
+      API key 原样透传不落盘；监听非本机地址必须设网关密钥；上游没给 [DONE] / finish_reason 就断开的回复不存。本机用官方 openai SDK（流式 / 非流式）+ 真 OB 实测：唤醒召回、原文入库、换窗接续都通。
+    - **Open WebUI Filter** `deploy/openwebui/ob_filter.py`：inlet = 提问，outlet = 存回复；跳过标题 / 标签等后台任务；多用户各自一个作用域。
+      本机 Open WebUI v0.12.0（Docker）界面与 API 实测通过；实测中发现并修掉一处 inlet / outlet 会话 id 对不上。
+    - SDK `ob_client.py` 连本机 OB 时绕过系统代理（与钩子一致）。
+    - **按客户端分开关与分开体检**：请求带 `client` 字段报自己是谁；Dashboard「接入的客户端」每家一行——开关、各事件最后到达时间、
+      一键安装命令。关掉的那家只记到达、返回 disabled，不存不注入；新配置 `autorecall.clients`（默认全开）。
+      本机面板实测：关掉 Codex 后写进 config.yaml，Codex 的请求不入库，Claude Code 照常。
+    - **Antigravity CLI（agy）实验性支持**：`install.py --client antigravity`，写进 `~/.gemini/config/hooks.json` 的命名钩子 `ombre-brain`。
+      照 agy 1.3.5 内置的钩子文档：SessionStart / PreInvocation 用 `injectSteps` 注入；钩子输入不带原话和回复，
+      原文从 agy 的记录文件 `transcript.jsonl` 读（USER_INPUT / 最终 PLANNER_RESPONSE），格式参照两个能用的开源项目
+      （lidge-ai/cli-jaw、heyxiaoc/not-fade-away）。PreInvocation 只在一轮的第一次调用时召回；Stop 只存正常结束的轮次。
+      另有结构探针（只记字段名、类型和枚举值，不记内容），用户排查时贴进 issue。
+    - **支持矩阵 + 客户端契约测试**：`deploy/clients/README.md` 写清每家验证到哪一档（真机 / 官方 schema / 官方文档 / 开源实现）。
+      各家真实钩子输入样例存进 `tests/fixtures/autorecall_clients/`（Claude Code 官方文档示例原样、Codex 官方 JSON schema 原样等，
+      每份标明来源），`test_autorecall_client_contracts.py` 拿它们真跑 ob_hook，Codex 的输入输出还按官方 schema 校验；
+      改坏一处字段映射会立刻变红（已做反向检查）。
+  - **断线不丢回复**（照 claude-mem「先落盘再投递」）：存回复 / 关窗补存发不出去时（中继重试三次都失败、或直连失败、OB 返回 5xx / 429），
+    原样写进钩子目录下的 `spool/`（0600，最多 500 条，丢最旧的）；之后任何一次连上 OB 就在后台按顺序补发，中继闲着时也会定期试。
+    这两类请求自带去重键，补发几次都不会存重；4xx 不暂存。真机：停掉 OB 期间的回复，在 OB 恢复后的下一句话时补进了库。
+  - **断连提示**：连续 3 次连不上 OB，用 `systemMessage` 给用户（不是模型）看一条提示，之后每 10 次提示一次；连上就清零。
+    Claude Code / Codex（官方 schema 允许）/ Gemini 支持，agy 不认这个字段所以不提示。
+  - **钩子脚本过期提示**：钩子每次带上自己脚本的内容摘要，OB 和自带的那份比，一周内用过的旧脚本在面板体检里提示「重跑一键安装」。
+    用摘要而不是手写版本号，改了脚本不会忘了改版本。
+  - **防回声**：注入的整段内容用 `<ombre-brain-context>…</ombre-brain-context>` 包住（标签长度计入注入上限）；
+    原文入库前把它整段剥掉（没有收尾标签就剥到末尾），助手复述了注入内容也不会存进原文库、下次再被注入回来；整条都是复述的回复不入库。
+  - **按目录排除**：新配置 `autorecall.exclude_paths`（面板「排除目录」），这些目录及子目录里的对话不存原文、不接续、不召回；
+    按工作目录（网关按作用域名）前缀比，按目录切不按字符（/work 不会误伤 /workshop）。面板实测：写进 config.yaml 后立即生效。
+  - **Codex 内部提示不入库**：Codex 起标题、记忆整理、新手建议这几种辅助线程也走 UserPromptSubmit，照 claude-mem 认这三种开头，
+    只对 Codex 生效（同样的话从别的客户端来就是用户本人说的）。
+      **未实测**：开发者账号在本机和 129（均在美国）都过不了 agy 的资格检查。
+
+### 性能 / Performance
+
+- **breath_search 提速，结果逐字不变**（2026-10-14 在 2 核 ARM、约 1450 桶的真实库上实测，12 句真实问句）：中位 1142ms → 574ms，最慢 4270ms → 680ms。
+  - 含归档的全量列举按文件缓存解析结果（mtime/size/inode 没变就不重解析），547ms → 16ms；缓存出错退回逐个解析。
+  - ollama 后端改走原生 `/api/embed` 并带 `keep_alive`（新配置 `embedding.keep_alive`，默认 -1 常驻）：
+    原来闲置 5 分钟模型就被卸载，下一次查询冷启动 3.2s。两个接口算出的向量逐位相同（实测 maxdiff=0），原生接口不通自动退回 `/v1`。
+  - 剩下的大头是 CPU 上跑 bge-m3 的查询向量化本身（约 420ms）。
+  - 有测试保证：同一批问句在开 / 关缓存时 breath_search 输出逐字相同。
+
+### 变更 / Changed
+
+- 代码、测试、提示词里的示例人名一律换成虚构名字（Quinn / Nova / 阿树 / Mochi 等）；`attribution` 不再把某个具体网名硬编码成「指代用户」，需要的话写进 `attribution.user_names`。
+
+## 3.8.0
+
+> testing 分支，待主负责人审核后合入 main。处理上游 open issue 的一批修复，另移植 PR #130（作者 Iris3971）和 PR #125 里的两处加固（作者陈阳）。新增的配置项都默认关或保持原值，旧配置不用改。
+
+### 修复 / Fixed
+
+- **批量 Markdown 导入提取的输出预算写死 2048**（#127，移植自 PR #130，作者 Iris3971）：合法 JSON 一超过 2048 token 就被
+  截断、解析失败、整块导入失败。新增 `dehydration.import_max_tokens`（默认 8192），Dashboard 和配置接口可读写、热更新、
+  保存失败回滚；旧客户端不带这个字段时不覆盖。
+- **全数字的桶 id 被拒收**（#128 #129）：12 位 hex id 约 0.36% 全是数字，客户端写成 JSON 数字时参数校验报错。I / trace /
+  anchor / release / hold / plan / letter_lock_update 的 11 个 id 参数现在把整数收成字符串，对外 schema 仍是 string。
+- **越界 importance 被静默处理**（#128 #129）：hold 照旧修正到 1～10，但补发 OB-W001；trace 收到越界值改为报错，不再静默丢弃。
+- **You 读回整段为空**（#124）：排在前面的一条认识超出预算时只跳过它，不再连带丢掉后面放得下的；没有正文时不再返回两行
+  空头部。160 token 上限不变。
+- **保存被启动环境变量接管的配置时显示干净的成功**（#122）：保存压缩 / 向量化配置时，如果字段（含旧名 `OMBRE_API_KEY`、
+  `OMBRE_BASE_URL`、`OMBRE_COMPRESS_API_FORMAT`）来自启动环境变量，返回里加一条警告：重启或重建容器后会被覆盖。只列变量名，
+  不改保存结果和状态码。
+- **归档文件名双拼 id、撞名后每轮归档失败**（#118）：撞名时先剥掉结尾重复的 `_id`，再依次试 `名字_id`、`名字_2_id`……找空位；
+  永不覆盖、永不删除已有归档。软删除同样处理。
+- **type 被改写的旧信仍会被衰减归档**（#84）：衰减循环改为按逻辑身份识别信件（source_tool=letter / `__letter__` / 锁信），
+  不再只看 type。
+- **无状态模式下 GET /mcp 挂着一条永远空着的 SSE 流**（#106）：现在一律回 405（Allow: POST），原来 Accept 不含 event-stream
+  时的 406 也改成 405。空流会占住客户端连接，同一 host 并发受限的客户端攒满几条后会卡在 CONNECTING（是否就是 #106
+  报告者的原因还没确认）。鉴权仍在前面，未授权照旧 401。
+
+### 加固 / Hardening
+
+- **热更新清单缺 sha256 / size 时照样当作已校验**（移植自 PR #125，作者陈阳）：清单项的 path、size、sha256 现在必须
+  齐全且格式正确，缺一项整次更新中止；清单内和压缩包内只差大小写的重复路径也中止。只防生成器出错或包损坏，防不了
+  篡改（清单和代码在同一个包里）。
+- **GitHub 导入失败回滚会部分落盘、不是原子写**（移植自 PR #125，作者陈阳）：先整包预检，越界、链接类成员、加密成员、
+  文件与目录前缀冲突在所有平台拒绝，设备名、冒号、结尾空格或点、大小写重复只在 Windows 上查；有坏成员一个都不还原。
+  再逐个写同目录临时文件、fsync 后原子替换，不跟随库内链接；库目录本身是链接时照常还原。
+
+### 新增 / Added
+
+- `mcp.compact_tool_result`（默认关，#126）：打开后所有工具（含 You / Them）只回 content 文本，不再附同一段文字的
+  structuredContent 副本，也不声明 outputSchema；把整个响应存进对话历史的客户端能少一半体量。改完要重启服务、客户端重连。
+- `embedding.abandon_after_failures`（默认 0 = 永不放弃，#117）：一条向量在别的向量都能成功、只有它反复失败够 N 次时停止
+  重试；原文和队列条目都保留，错误面板 / pulse / Dashboard 显示已放弃数；改内容、补齐缺失向量或换引擎后重新尝试。
+
+### 测试 / Tests
+
+- 补「归档 → trace(restore=True) → 下一轮衰减」端到端回归测试（#82 的问题 2 早已修复，这里锁住）；INTERNALS 写明恢复保留
+  resolved / digested。
+
+## 3.7.0
+
+> testing 分支，待主负责人审核后合入 main。从一个长期运行的实例里提出来的通用改动。全部默认关或行为不变，开关都在 config.example.yaml 里有注释。
+> 下面的读数来自该实例的 LoCoMo / LongMemEval 跑分（同一读者、同一判卷），只供方向参考，不是可比的榜。
+
+### 检索 / Retrieval
+
+- **多通道融合可选 RRF**（`matching.fusion: rrf`，默认 `weighted` 不变）：BM25 / 向量 / 字面 / 主题各取 top-K 并集再
+  Reciprocal Rank Fusion。实例上 LongMemEval hit@5 0.76→0.90，LoCoMo 0.55→0.77。
+- **交叉重排**（`retrieval.rerank`，默认关）：命中再过一遍 reranker（OpenAI 兼容 rerank 端点，复用 embedding 的
+  base_url/key），只改顺序，失败原序返回。
+- **一跳扩展**（`retrieval.hop`，默认关）：命中旁边的（前后 / 同实体 / 已有链接）也进池子再排。
+- **同款折叠**（`retrieval.collapse_covered`，默认关）：被同一条要义盖住的命中只留 keep 条，要义顶前面。
+- **命中带日期**（`retrieval.surface_created`，默认关）：命中头部加 `[YYYY-MM-DD 周x]`。弱读者上 LongMemEval 0.64→0.80。
+- `surfacing.search_max_results`：带 query 的检索单独一个默认条数（0 = 同 breath_max_results）。
+- `matching.automatic_hides_core`（默认关）：mode=automatic 的召回不返回 pinned/permanent（它们每轮已在场）。
+- breath_search 认桶的 `no_drift` 标记：技术备忘不参与随机浮现。
+
+### 浮现 / Surfacing
+
+- **那天的今天**（`surfacing.anniversary_slots`，默认 0）：无 query 浮现末尾单独一段，放创建日与今天同日（≥25 天前）的桶。
+- **心情一致**（`surfacing.mood_weight`，默认 0）：breath_advanced 不带 query 时 valence/arousal 当此刻心情，只给排序乘一个靠近度系数。
+
+### 写入 / Write side
+
+- `update()` 现在真的落 `situation` / `links` / `cue` 三个字段（此前被静默丢掉），并透传 `created` / `last_active` /
+  `i_superseded_by` / `i_disputed_by` / `anchor`；`create()` 接受 `created`。
+- 桶类型多了 `gist` / `recollection`（要义 / 回忆版本）。
+- **情境指纹**（`situation`，默认关）：hold/plan 没显式给 context 时从配置的文件读「此刻」写进桶。
+
+### 衰减与做梦 / Decay & Dream
+
+- `decay.model: actr`（默认 `ebbinghaus` 不变）：ACT-R 基础激活（想起史 × 独特性），`actr_d` / `recall_log` / `gist_ledger` 可配。
+- `dream.replay_slots`（默认 0）：给最近的事配更早的旧事摆在一起；`dream.feel_prompt`（默认关）：对动静大的事只摆一个问题。
+- I 候选：正文一样的念头不再写第二份。
+
+### 服务 / Server
+
+- `mcp.instructions`：握手时交给客户端的说明（MCP instructions 字段），设了才带。
+
+### 依赖 / Dependencies
+
+- **pyjwt 2.13.0 → 2.14.0**：pip-audit 报十个 CVE（CVE-2026-102265 等），2.13.0 无修复版本。2.14.0 发布于
+  2026-09-11，晚于 CI 锁校验的包索引快照（2026-08-01），所以把 `UV_EXCLUDE_NEWER` 推进到 2026-09-12 并
+  重新生成两份锁。这是一次和 2026-08-09 同类的明确接受的破坏性变更：发布锁动了 31 个包，含
+  **openai 2.52.0 → 3.13.0（大版本）**、mcp 1.29.0 → 1.30.0、starlette 1.3.1 → 1.6.0、sse-starlette、
+  pydantic-settings 等；tqdm / distro / colorama 退出，httpx2 系列进来。旧更新器会判「依赖变了」并触发
+  一次依赖安装；v2.8.4 之前的实例可能需要手动升级一次。基线哈希已推进（tests/test_update_source_gate.py）。
+
 ## 3.6.14
 
 > 三条上游反馈。没有新功能——内存那条加的是读数，不是能力。
@@ -26,7 +292,7 @@
   - 现在裸读 `You()` 会列出还在攒的候选，带齐重申需要的全部东西：
     `concept_key=concept_value`、aspect、正文、**bucket_ids**、`id`、
     还差几个不同的日子。任何一个窗口拿到就能接力。
-  - **带 query 的读回不附欠账**：`recall(query="Lin")` 问的是「我对 Lin 了解
+  - **带 query 的读回不附欠账**：`recall(query="Nova")` 问的是「我对 Nova 了解
     什么」，拿还没算数的候选去回答是答非所问。被动浮现同样拿不到——欠账是
     待办，浮现是「想起了什么」。
   - them 的清单一并补上了 `bucket_ids`。
@@ -241,6 +507,13 @@
   尾行残缺才是常态。
 - **`buckets_dir` 配成空字符串时记忆散进当前工作目录。** 环境变量那条路早就
   把空值当「未设置」，config.yaml 这条一直没这规矩。
+
+  - **钩子体检**：钩子出错不卡对话，但不再「悄悄」——
+    - 面板显示开窗 / 提问 / 存回复 / 关窗各自最后到达的时间，断了标红给原因；
+    - 钩子出错写 `~/.claude/hooks/ob_hook.log`，并在下次连上 OB 时补报，面板可见；服务端处理失败也记一笔；
+    - `install.py --check` 按真实命令跑一遍四个钩子并确认 OB 收到（自检会话不入库）；安装时一并放一份 install.py 供离线自检；
+    - 本机地址（OB 在本机 / 本地中继）绕过系统代理（macOS 上 urllib 会把 127.0.0.1 也交给代理）；中继连远端 OB 时走系统代理隧道；
+    - 中继只是连不上 OB 时不再拉第二个中继（会留孤儿进程）。
 
 ### 性能 / Performance
 
@@ -491,7 +764,7 @@ B 认知链、C 候选滞留可见性。**A 没有采纳**，理由写在下面�
 
 - **`them` 的「每条依据都要指明是谁」现在也认标题与桶名。**
   - 规则原话是「一条依据自己都指不明白是谁，就不该拿来撑一条关于谁的判断」，
-    而实现只翻了正文。一篇标题写着「和 Zoey 的晚饭」、正文用「她」承接的日记
+    而实现只翻了正文。一篇标题写着「和 Quinn 的晚饭」、正文用「她」承接的日记
     ——它指明了，却被拒在门外，而那不是这条规则要挡的东西。
   - **门槛一点没降**：仍然是「每个桶都要指明」而不是「至少一个」，
     poluz 2026-08-20 定的那条边界一个字未动。
@@ -2288,7 +2561,7 @@ B 认知链、C 候选滞留可见性。**A 没有采纳**，理由写在下面�
 
 ### 变更 / Changed —— Dashboard 面板重设计（纯前端，不动数据结构）
 
-信息架构与文案按「面板只回答好不好、婷易的妈妈能看懂」原则整体重做，均集中在 `frontend/dashboard.html`：
+信息架构与文案按「面板只回答好不好、不写代码的家人也能看懂」原则整体重做，均集中在 `frontend/dashboard.html`：
 
 - **诊断 `[object Object]` 泄露修复**：`renderDiagnosticCheck` 面板主体只留 状态灯 + 一句人话 + 建议，原始 details（schema 名 / 字段路径 / 嵌套 JSON）一律折叠进「查看详情」；`esc()` 加对象兜底，任何调用点都不再吐 `[object Object]`。
 - **顶栏常驻系统状态条**：全绿收成一行「系统正常 · OK」；有问题才展开「需处理」卡片，按钮 `scrollToField()` 直达对应设置字段并高亮。

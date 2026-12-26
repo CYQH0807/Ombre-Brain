@@ -12,6 +12,7 @@ web/buckets.py — 记忆桶管理 + 设置 + 锚点 + 自我认知读取
 """
 
 import hmac
+import json
 import math
 import os
 import re
@@ -23,6 +24,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from ombrebrain.domain.memory_messages import resolved_hint
+from ombrebrain.policy.surfacing import SurfacePolicyVM
 from tools.i import disputing_candidates, superseded_by
 from . import _shared as sh
 
@@ -74,6 +76,208 @@ _LOCKED_LETTER_NAME = "一封上锁的信"
 _LOCKED_LETTER_NOTICE = "这封信尚未向你开放。"
 _SIDECAR_BUCKET_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,160}\Z")
 _SIDECAR_BUCKET_MAP_MAX_STARS = 20_000
+_XI_RECALL_DEFAULT_LIMIT = 6
+_XI_RECALL_MAX_LIMIT = 8
+_XI_RECALL_MAX_QUERY_CHARS = 500
+_XI_RECALL_MAX_ID_CHARS = 128
+_XI_RECALL_MAX_TEXT_CHARS = 16_000
+_XI_RECALL_MAX_BODY_BYTES = 16_384
+_XI_RECALL_CANDIDATE_FLOOR = 24
+_XI_RECALL_HIDDEN_TYPES = frozenset({"feel", "plan", "letter", "self", "i"})
+_XI_RECALL_BUCKET_ID_RE = re.compile(r"[A-Za-z0-9._-]+\Z")
+_XI_RECALL_SURFACE_POLICY = SurfacePolicyVM.default()
+
+
+def _xi_recall_flag(value) -> bool:
+    """Match SurfacePolicyVM's truthy parsing for strict hidden flags."""
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(value)
+
+
+def _xi_recall_valid_id(value) -> bool:
+    return (
+        isinstance(value, str)
+        and 0 < len(value) <= _XI_RECALL_MAX_ID_CHARS
+        and value not in {".", ".."}
+        and _XI_RECALL_BUCKET_ID_RE.fullmatch(value) is not None
+    )
+
+
+def _xi_recall_visible(bucket) -> bool:
+    """Only active, non-private buckets allowed by the automatic surface policy."""
+    if not isinstance(bucket, dict):
+        return False
+    metadata = bucket.get("metadata")
+    if not isinstance(metadata, dict):
+        metadata = {}
+    # Strict sidecar boundary: unlike the shared automatic policy's
+    # pinned/permanent/anchor digestion exemption, recall never surfaces a
+    # bucket flagged digested or dont_surface, regardless of protection flags.
+    if _xi_recall_flag(metadata.get("digested")) or _xi_recall_flag(
+        metadata.get("dont_surface")
+    ):
+        return False
+    bucket_type = str(metadata.get("type") or "dynamic").strip().lower()
+    if bucket_type in _XI_RECALL_HIDDEN_TYPES or is_letter_bucket(bucket):
+        return False
+    return _XI_RECALL_SURFACE_POLICY.evaluate_bucket(
+        bucket, mode="automatic"
+    ).allowed
+
+
+def _xi_recall_request(body):
+    """Validate the fixed recall request shape; never accept mode/tool/target."""
+    if not isinstance(body, dict):
+        return None
+    if set(body) - {"query", "limit"}:
+        return None
+    raw_query = body.get("query")
+    if not isinstance(raw_query, str):
+        return None
+    query = raw_query.strip()
+    if not query or len(query) > _XI_RECALL_MAX_QUERY_CHARS:
+        return None
+    limit = body.get("limit", _XI_RECALL_DEFAULT_LIMIT)
+    if type(limit) is not int or not 1 <= limit <= _XI_RECALL_MAX_LIMIT:
+        return None
+    return query, limit
+
+
+def _xi_recall_item(bucket):
+    """Project one stored bucket using structured fields only (no display parsing)."""
+    if not isinstance(bucket, dict):
+        return None
+    bucket_id = bucket.get("id")
+    if not _xi_recall_valid_id(bucket_id):
+        return None
+    content = bucket.get("content")
+    if not isinstance(content, str) or not content.strip():
+        return None
+    return {"id": bucket_id, "text": content[:_XI_RECALL_MAX_TEXT_CHARS]}
+
+
+def _xi_recall_content_length(request) -> str:
+    headers = getattr(request, "headers", None)
+    if headers is None:
+        return ""
+    for name in ("content-length", "Content-Length"):
+        try:
+            value = headers.get(name)
+        except Exception:
+            value = None
+        if value is not None:
+            return str(value).strip()
+    return ""
+
+
+async def _xi_recall_read_json(request):
+    """Read a bounded JSON body, returning (payload, error_status)."""
+    declared = _xi_recall_content_length(request)
+    if declared:
+        if not declared.isdigit():
+            return None, 400
+        if int(declared) > _XI_RECALL_MAX_BODY_BYTES:
+            return None, 413
+    stream = getattr(request, "stream", None)
+    if callable(stream):
+        chunks = []
+        total = 0
+        try:
+            async for chunk in stream():
+                if not isinstance(chunk, (bytes, bytearray)):
+                    return None, 400
+                total += len(chunk)
+                if total > _XI_RECALL_MAX_BODY_BYTES:
+                    return None, 413
+                chunks.append(bytes(chunk))
+        except Exception:
+            return None, 400
+        raw = b"".join(chunks)
+    else:
+        body_reader = getattr(request, "body", None)
+        if callable(body_reader):
+            try:
+                raw = await body_reader()
+            except Exception:
+                return None, 400
+            if not isinstance(raw, (bytes, bytearray)):
+                return None, 400
+            if len(raw) > _XI_RECALL_MAX_BODY_BYTES:
+                return None, 413
+            raw = bytes(raw)
+        else:
+            try:
+                payload = await request.json()
+            except Exception:
+                return None, 400
+            return payload, 0
+    if not raw:
+        return None, 400
+    try:
+        return json.loads(raw.decode("utf-8")), 0
+    except Exception:
+        return None, 400
+
+
+async def _xi_recall_search(query: str, limit: int) -> list[dict]:
+    """Run OM's internal read-only retrieval with automatic filtering.
+
+    Fixed to automatic mode, no embedding/network calls, no random drift, no
+    webhook/deletion-notice side effects, no touch/reinforcement and no writes.
+    """
+    manager = getattr(sh, "bucket_mgr", None)
+    if manager is None:
+        return []
+    candidate_limit = max(limit * 4, _XI_RECALL_CANDIDATE_FLOOR)
+    visible_ids = None
+    list_all = getattr(manager, "list_all", None)
+    if callable(list_all):
+        active = await list_all(include_archive=False)
+        visible_ids = {
+            bucket.get("id")
+            for bucket in (active or [])
+            if _xi_recall_visible(bucket)
+            and _xi_recall_valid_id(bucket.get("id"))
+        }
+        if not visible_ids:
+            return []
+    search_kwargs = {
+        "limit": candidate_limit,
+        "include_archive": False,
+        "vector_scores": {},
+    }
+    if visible_ids is not None:
+        search_kwargs["allowed_bucket_ids"] = visible_ids
+    try:
+        matches = await manager.search(query, **search_kwargs)
+    except TypeError as exc:
+        # Lightweight/test managers may predate optional search kwargs, like
+        # the breath search fallback. Keep read-only and network-free options.
+        message = str(exc)
+        if not any(
+            name in message
+            for name in ("include_archive", "allowed_bucket_ids")
+        ):
+            raise
+        matches = await manager.search(
+            query,
+            limit=candidate_limit,
+            vector_scores={},
+        )
+    items = []
+    seen = set()
+    for bucket in matches or []:
+        if not _xi_recall_visible(bucket):
+            continue
+        item = _xi_recall_item(bucket)
+        if item is None or item["id"] in seen:
+            continue
+        seen.add(item["id"])
+        items.append(item)
+        if len(items) >= limit:
+            break
+    return items
 
 
 def _require_sidecar_auth(request: Request) -> Response | None:
@@ -213,6 +417,31 @@ def register(mcp) -> None:
         except Exception:
             logger.exception("sidecar bucket map failed")
             return JSONResponse({"error": "internal error"}, status_code=500)
+
+    @mcp.custom_route("/api/xi/recall", methods=["POST"])
+    async def api_xi_recall(request: Request) -> Response:
+        """Fixed automatic-mode recall for the local sidecar (read-only)."""
+        from starlette.responses import JSONResponse
+
+        err = _require_sidecar_auth(request)
+        if err:
+            return err
+        if getattr(request, "query_params", None):
+            return JSONResponse({"error": "invalid request"}, status_code=400)
+        body, status = await _xi_recall_read_json(request)
+        if status:
+            error = "request too large" if status == 413 else "invalid request"
+            return JSONResponse({"error": error}, status_code=status)
+        parsed = _xi_recall_request(body)
+        if parsed is None:
+            return JSONResponse({"error": "invalid request"}, status_code=400)
+        query, limit = parsed
+        try:
+            items = await _xi_recall_search(query, limit)
+        except Exception as exc:
+            logger.warning("xi recall failed: %s", type(exc).__name__)
+            return JSONResponse({"error": "internal error"}, status_code=500)
+        return JSONResponse({"items": items})
 
     @mcp.custom_route("/api/buckets", methods=["GET"])
     async def api_buckets(request: Request) -> Response:
@@ -360,6 +589,7 @@ def register(mcp) -> None:
                 "score": sh.decay_engine.calculate_score(meta),
                 "triggered_feels": [],
                 "letter_locked": True,
+                "can_pin": False,
             })
         # iter 1.9 D / iter 2.0 §10 U-04: 反向链——只扫 feel_dir，O(feel桶数) 而非全库扫描
         triggered_feels = []
@@ -379,6 +609,7 @@ def register(mcp) -> None:
             "score": sh.decay_engine.calculate_score(meta),
             "triggered_feels": triggered_feels,  # iter 1.9 D
             "letter_locked": False,
+            "can_pin": not is_letter_bucket(bucket),
             "deletion_request": (
                 sh.deletion_requests.status(str(bucket["id"]))
                 if sh.deletion_requests is not None else None
