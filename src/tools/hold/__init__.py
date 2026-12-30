@@ -302,7 +302,9 @@ async def dispatch(
         raise ToolInputError("INVALID_DOMAIN: domain_key 超过 256 字符限制。")
     clean_origin = str(origin or "").strip().lower()[:64]
     is_non_reality = parse_bool(non_reality, default=False) or clean_origin == "dream"
-    force_dont_surface = parse_bool(dont_surface, default=False) or is_non_reality
+    # Non-reality/dream is a provenance marker, not a blanket silence request.
+    # Only an explicit caller-supplied dont_surface mutes the bucket.
+    force_dont_surface = parse_bool(dont_surface, default=False)
     norm_xi_refs: list[str] = []
     if isinstance(xi_source_refs, (list, tuple, set)):
         norm_xi_refs = list(dict.fromkeys(str(x).strip() for x in xi_source_refs if str(x).strip()))

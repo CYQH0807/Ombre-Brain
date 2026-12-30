@@ -203,6 +203,7 @@ VALID_XI_PURPOSES = frozenset({
     "background_creation",
     "long_term_review",
     "explicit_user_query",
+    "dream_recall",
 })
 
 
@@ -229,7 +230,12 @@ def evaluate_xi_visibility(
     clean_purpose = str(purpose or "turn_reply").strip().lower()
     if clean_purpose not in VALID_XI_PURPOSES:
         clean_purpose = "turn_reply"
-    mode = SurfaceMode.SEARCH if clean_purpose == "explicit_user_query" else SurfaceMode.AUTOMATIC
+    if clean_purpose == "dream_recall":
+        mode = SurfaceMode.DREAM
+    elif clean_purpose == "explicit_user_query":
+        mode = SurfaceMode.SEARCH
+    else:
+        mode = SurfaceMode.AUTOMATIC
     base = SurfacePolicyVM.default().evaluate_bucket(bucket, mode=mode)
     reasons = list(base.reasons)
     if not isinstance(bucket, Mapping):

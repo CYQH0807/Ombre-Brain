@@ -283,6 +283,152 @@ async def test_om_structured_visibility_blocks_non_reality_and_allows_ordinary_s
     ).allowed is False
 
 
+def test_om_dream_recall_allows_same_domain_unmuted_dreams_but_enforces_guards():
+    dream_bucket = {
+        "id": "b_dream_recall_1",
+        "content": "梦里和鲸鱼一起穿过走廊",
+        "metadata": {
+            "type": "dynamic",
+            "tags": ["dream"],
+            "xi_origin": "dream",
+            "xi_non_reality": True,
+            "xi_domain_key": "dom_dream",
+            "xi_source_refs": ["orig_dream_recall_1"],
+        },
+    }
+    # Same-domain, un-muted dream is visible only through dream_recall.
+    assert evaluate_xi_visibility(
+        dream_bucket,
+        purpose="dream_recall",
+        domain_key="dom_dream",
+        strict_domain=True,
+    ).allowed is True
+    for purpose in ("turn_reply", "explicit_user_query", "proactive_contact"):
+        decision = evaluate_xi_visibility(
+            dream_bucket,
+            purpose=purpose,
+            domain_key="dom_dream",
+            strict_domain=True,
+        )
+        assert decision.allowed is False
+        assert "non_reality_dream" in decision.reasons
+
+    # Explicit dont_surface still suppresses dream_recall.
+    muted = {
+        "id": "b_dream_recall_muted",
+        "content": "被显式静音的梦",
+        "metadata": {
+            **dream_bucket["metadata"],
+            "dont_surface": True,
+        },
+    }
+    muted_decision = evaluate_xi_visibility(
+        muted,
+        purpose="dream_recall",
+        domain_key="dom_dream",
+        strict_domain=True,
+    )
+    assert muted_decision.allowed is False
+    assert "dont_surface" in muted_decision.reasons
+
+    # Cross-domain, direct revocation, and scoped revoked_entries stay effective.
+    cross_decision = evaluate_xi_visibility(
+        dream_bucket,
+        purpose="dream_recall",
+        domain_key="dom_other",
+        strict_domain=True,
+    )
+    assert cross_decision.allowed is False
+    assert "domain_mismatch" in cross_decision.reasons
+
+    direct_revoked = evaluate_xi_visibility(
+        dream_bucket,
+        purpose="dream_recall",
+        domain_key="dom_dream",
+        strict_domain=True,
+        revoked_targets={"orig_dream_recall_1"},
+    )
+    assert direct_revoked.allowed is False
+    assert "xi_revoked" in direct_revoked.reasons
+
+    scoped_revoked = evaluate_xi_visibility(
+        dream_bucket,
+        purpose="dream_recall",
+        domain_key="dom_dream",
+        strict_domain=True,
+        revoked_entries=[
+            ("dom_dream", "orig_dream_recall_1", "retract_memory_and_use")
+        ],
+    )
+    assert scoped_revoked.allowed is False
+    assert "xi_revoked" in scoped_revoked.reasons
+
+    # A revocation scoped to another domain must not block this dream bucket.
+    other_domain_revoked = evaluate_xi_visibility(
+        dream_bucket,
+        purpose="dream_recall",
+        domain_key="dom_dream",
+        strict_domain=True,
+        revoked_entries=[
+            ("dom_other", "orig_dream_recall_1", "retract_memory_and_use")
+        ],
+    )
+    assert other_domain_revoked.allowed is True
+
+
+@pytest.mark.asyncio
+async def test_om_hold_dream_decoupled_from_dont_surface_and_keeps_non_merge(
+    tmp_path: Path,
+):
+    bm, _ = _setup_runtime(tmp_path)
+    kwargs = {
+        "content": "梦里看见鲸鱼在楼顶游过",
+        "meaning": "梦境记录",
+        "domain": "梦",
+        "domain_key": "dom_dream_core",
+        "xi_source_refs": ["orig_dream_core_1"],
+        "origin": "dream",
+        "non_reality": True,
+    }
+    res = await hold_dispatch(**kwargs)
+    assert "新建→" in res
+
+    buckets = await bm.list_all(include_archive=True)
+    assert len(buckets) == 1
+    meta = buckets[0]["metadata"]
+    assert meta["xi_origin"] == "dream"
+    assert meta["xi_non_reality"] is True
+    assert not meta.get("dont_surface")
+
+    # Dream buckets still skip exact/candidate merge and stay separate memories.
+    res2 = await hold_dispatch(**kwargs)
+    assert "新建→" in res2
+    assert len(await bm.list_all(include_archive=True)) == 2
+
+    # Explicit dont_surface remains honored when requested by the caller.
+    explicit_muted = await hold_dispatch(
+        content="梦里的另一段经历",
+        meaning="显式静音梦境",
+        domain="梦",
+        domain_key="dom_dream_core",
+        origin="dream",
+        dont_surface=True,
+    )
+    assert "新建→" in explicit_muted
+    muted_bucket = next(
+        b
+        for b in await bm.list_all(include_archive=True)
+        if "显式静音梦境" in str(b.get("metadata", {}).get("meaning"))
+    )
+    assert muted_bucket["metadata"]["dont_surface"] is True
+    assert evaluate_xi_visibility(
+        muted_bucket,
+        purpose="dream_recall",
+        domain_key="dom_dream_core",
+        strict_domain=True,
+    ).allowed is False
+
+
 @pytest.mark.asyncio
 async def test_om_c5_i_fields_persisted_and_you_revocation_blocks_resurrection(tmp_path: Path):
     bm, _ = _setup_runtime(tmp_path)
@@ -651,7 +797,8 @@ async def test_om_hold_feel_and_pinned_accept_lightweight_xi_metadata_and_enforc
             origin="user_text",
         )
 
-    # Non-reality/dont_surface markers persist and stay hidden from turn replies.
+    # Non-reality provenance persists without forcing dont_surface; ordinary
+    # conversation purposes still block dreams while dream_recall can see them.
     dream_pin_res = await hold_dispatch(
         content="梦里的核心准则",
         pinned=True,
@@ -665,14 +812,21 @@ async def test_om_hold_feel_and_pinned_accept_lightweight_xi_metadata_and_enforc
         for b in await bm.list_all(include_archive=True)
         if b["metadata"].get("xi_domain_key") == "dom_dream"
     )
+    assert dream_bucket["metadata"]["xi_origin"] == "dream"
     assert dream_bucket["metadata"]["xi_non_reality"] is True
-    assert dream_bucket["metadata"]["dont_surface"] is True
+    assert not dream_bucket["metadata"].get("dont_surface")
     assert evaluate_xi_visibility(
         dream_bucket,
         purpose="turn_reply",
         domain_key="dom_dream",
         strict_domain=True,
     ).allowed is False
+    assert evaluate_xi_visibility(
+        dream_bucket,
+        purpose="dream_recall",
+        domain_key="dom_dream",
+        strict_domain=True,
+    ).allowed is True
 
 
 @pytest.mark.asyncio

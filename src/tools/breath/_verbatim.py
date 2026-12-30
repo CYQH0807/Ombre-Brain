@@ -11,7 +11,7 @@ from ombrebrain.storage.attribution import (
     split_third_party_speech,
 )
 from ombrebrain.storage.relation_store import relation_hint
-from utils import count_tokens_approx, strip_wikilinks
+from utils import count_tokens_approx, parse_bool, strip_wikilinks
 
 from .. import _runtime as rt
 
@@ -44,6 +44,12 @@ def _affinity_meta(bucket: dict) -> str:
         parts.append(f"[domain:{','.join(domains)}]")
     if tags:
         parts.append(f"[tags:{','.join(tags)}]")
+    is_dream = (
+        str(meta.get("xi_origin") or "").strip().lower() == "dream"
+        or parse_bool(meta.get("xi_non_reality"), default=False)
+    )
+    if is_dream:
+        parts.append("[source:dream/non_reality]")
     return (" " + " ".join(parts)) if parts else ""
 
 
