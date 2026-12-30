@@ -50,6 +50,9 @@ class _DummyDecayEngine:
     async def ensure_started(self):
         pass
 
+    def calculate_score(self, metadata):
+        return float((metadata or {}).get("importance") or 5)
+
 
 def _setup_runtime(tmp_path: Path):
     buckets_dir = tmp_path / "buckets"
@@ -532,7 +535,148 @@ async def test_om_cross_domain_isolation_merge_recall_receipt_and_revocation(tmp
 
 
 @pytest.mark.asyncio
-async def test_om_hold_rejects_m1_params_on_feel_and_pinned(tmp_path: Path):
+async def test_om_hold_feel_and_pinned_accept_lightweight_xi_metadata_and_enforce_isolation(
+    tmp_path: Path,
+):
+    bm, buckets_dir = _setup_runtime(tmp_path)
+    src_bid = await bm.create(content="原始经历", tags=["日常"], importance=6)
+
+    feel_res = await hold_dispatch(
+        content="一条情绪感受",
+        feel=True,
+        source_bucket=src_bid,
+        domain_key="dom_feel",
+        xi_source_refs=["orig_feel_1"],
+        origin="user_text",
+    )
+    assert "feel→" in feel_res
+
+    pinned_res = await hold_dispatch(
+        content="一条核心准则",
+        pinned=True,
+        domain_key="dom_pin",
+        xi_source_refs=["orig_pin_1"],
+        origin="user_text",
+    )
+    assert "钉选→" in pinned_res
+
+    buckets = await bm.list_all(include_archive=True)
+    feel_bucket = next(b for b in buckets if b["metadata"].get("type") == "feel")
+    pinned_bucket = next(b for b in buckets if b["metadata"].get("type") == "permanent")
+    for bucket, dom, ref in (
+        (feel_bucket, "dom_feel", "orig_feel_1"),
+        (pinned_bucket, "dom_pin", "orig_pin_1"),
+    ):
+        meta = bucket["metadata"]
+        assert meta["xi_domain_key"] == dom
+        assert meta["xi_source_refs"] == [ref]
+        assert meta["xi_origin"] == "user_text"
+        # Lightweight branches do not write operation ledgers into the bucket.
+        assert "xi_operation_records" not in meta
+        assert "xi_operation_id" not in meta
+
+    # Domain isolation: matching domain allowed, wrong/missing domain denied.
+    assert evaluate_xi_visibility(
+        feel_bucket, purpose="turn_reply", domain_key="dom_feel", strict_domain=True
+    ).allowed is True
+    assert evaluate_xi_visibility(
+        feel_bucket, purpose="turn_reply", domain_key="dom_other", strict_domain=True
+    ).allowed is False
+    assert evaluate_xi_visibility(
+        feel_bucket, purpose="turn_reply", domain_key=None, strict_domain=True
+    ).allowed is False
+    assert evaluate_xi_visibility(
+        pinned_bucket, purpose="turn_reply", domain_key="dom_pin", strict_domain=True
+    ).allowed is True
+    assert evaluate_xi_visibility(
+        pinned_bucket, purpose="turn_reply", domain_key="dom_feel", strict_domain=True
+    ).allowed is False
+
+    # Revocations are domain-scoped and match persisted xi_source_refs.
+    store = get_om_receipt_store(buckets_dir)
+    store.record_revocation(
+        revocation_id="rev_feel_1",
+        domain_key="dom_feel",
+        target_type="source_original",
+        target_id="orig_feel_1",
+        revoked_version=1,
+    )
+    store.record_revocation(
+        revocation_id="rev_pin_other_domain",
+        domain_key="dom_other",
+        target_type="source_original",
+        target_id="orig_pin_1",
+        revoked_version=1,
+    )
+    entries = store.active_revoked_entries()
+    assert evaluate_xi_visibility(
+        feel_bucket,
+        purpose="turn_reply",
+        domain_key="dom_feel",
+        strict_domain=True,
+        revoked_entries=entries,
+    ).allowed is False
+    assert evaluate_xi_visibility(
+        pinned_bucket,
+        purpose="turn_reply",
+        domain_key="dom_pin",
+        strict_domain=True,
+        revoked_entries=entries,
+    ).allowed is True
+
+    store.record_revocation(
+        revocation_id="rev_pin_1",
+        domain_key="dom_pin",
+        target_type="source_original",
+        target_id="orig_pin_1",
+        revoked_version=1,
+    )
+    entries = store.active_revoked_entries()
+    assert evaluate_xi_visibility(
+        pinned_bucket,
+        purpose="turn_reply",
+        domain_key="dom_pin",
+        strict_domain=True,
+        revoked_entries=entries,
+    ).allowed is False
+
+    # Revoked root source also blocks new writes on the feel/pinned branches.
+    with pytest.raises(ToolInputError, match="REVOKED_SOURCE"):
+        await hold_dispatch(
+            content="另一条情绪感受",
+            feel=True,
+            source_bucket=src_bid,
+            domain_key="dom_feel",
+            xi_source_refs=["orig_feel_1"],
+            origin="user_text",
+        )
+
+    # Non-reality/dont_surface markers persist and stay hidden from turn replies.
+    dream_pin_res = await hold_dispatch(
+        content="梦里的核心准则",
+        pinned=True,
+        domain_key="dom_dream",
+        xi_source_refs=["orig_dream_1"],
+        origin="dream",
+    )
+    assert "钉选→" in dream_pin_res
+    dream_bucket = next(
+        b
+        for b in await bm.list_all(include_archive=True)
+        if b["metadata"].get("xi_domain_key") == "dom_dream"
+    )
+    assert dream_bucket["metadata"]["xi_non_reality"] is True
+    assert dream_bucket["metadata"]["dont_surface"] is True
+    assert evaluate_xi_visibility(
+        dream_bucket,
+        purpose="turn_reply",
+        domain_key="dom_dream",
+        strict_domain=True,
+    ).allowed is False
+
+
+@pytest.mark.asyncio
+async def test_om_hold_feel_and_pinned_explicitly_reject_operation_id(tmp_path: Path):
     bm, _ = _setup_runtime(tmp_path)
     src_bid = await bm.create(content="原始经历", tags=["日常"], importance=6)
 
@@ -552,3 +696,100 @@ async def test_om_hold_rejects_m1_params_on_feel_and_pinned(tmp_path: Path):
             operation_id="op_pinned_m1_1",
             domain_key="dom_a",
         )
+
+    assert len(await bm.list_all(include_archive=True)) == 1
+
+
+@pytest.mark.asyncio
+async def test_om_hold_without_operation_id_does_not_write_receipts(tmp_path: Path):
+    bm, buckets_dir = _setup_runtime(tmp_path)
+    res = await hold_dispatch(
+        content="普通记忆",
+        meaning="普通保存",
+        domain="日常",
+        domain_key="dom_plain",
+        xi_source_refs=["orig_plain_1"],
+        origin="user_text",
+    )
+    assert "新建→" in res
+    res2 = await hold_dispatch(
+        content="普通记忆",
+        meaning="普通保存补充",
+        domain="日常",
+        domain_key="dom_plain",
+        xi_source_refs=["orig_plain_2"],
+        origin="user_text",
+    )
+    assert "合并→" in res2
+
+    db_path = buckets_dir / "_cognition" / "operation_receipts.sqlite3"
+    if db_path.exists():
+        import sqlite3
+
+        with sqlite3.connect(str(db_path)) as conn:
+            receipt_count = conn.execute(
+                "SELECT COUNT(*) FROM om_operation_receipts"
+            ).fetchone()[0]
+        assert receipt_count == 0
+
+    buckets = await bm.list_all(include_archive=True)
+    assert len(buckets) == 1
+    meta = buckets[0]["metadata"]
+    assert meta["xi_domain_key"] == "dom_plain"
+    assert set(meta["xi_source_refs"]) == {"orig_plain_1", "orig_plain_2"}
+
+
+@pytest.mark.asyncio
+async def test_breath_batch_visibility_queries_revocations_once(tmp_path: Path, monkeypatch):
+    from ombrebrain.storage import operation_receipts
+    from tools.breath.search import surface_search
+    from tools.breath.surface import surface_default
+
+    bm, _ = _setup_runtime(tmp_path)
+    for i in range(4):
+        await bm.create(
+            content=f"批量过滤记忆 {i}",
+            tags=["日常"],
+            importance=6,
+            domain=["日常"],
+        )
+    await bm.create(
+        content="核心准则",
+        tags=["日常"],
+        importance=10,
+        pinned=True,
+        domain=["日常"],
+    )
+
+    calls = []
+    real_peek = operation_receipts.peek_om_revoked_entries
+
+    def counting_peek(buckets_dir):
+        calls.append(str(buckets_dir))
+        return real_peek(buckets_dir)
+
+    monkeypatch.setattr(
+        operation_receipts, "peek_om_revoked_entries", counting_peek
+    )
+    monkeypatch.setattr("tools.breath.surface.random.random", lambda: 1.0)
+
+    default_out = await surface_default(
+        max_results=10,
+        max_tokens=20_000,
+        tag_filter=[],
+    )
+    assert "核心准则" in default_out
+    assert len(calls) == 1
+
+    calls.clear()
+    search_out = await surface_search(
+        query="批量过滤记忆",
+        max_results=10,
+        max_tokens=20_000,
+        domain="",
+        valence=-1,
+        arousal=-1,
+        tag_filter=[],
+    )
+    assert "批量过滤记忆" in search_out
+    assert len(calls) == 1

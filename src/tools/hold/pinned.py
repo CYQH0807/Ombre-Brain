@@ -40,6 +40,7 @@ async def store_pinned(
     explicit_domain: list[str] | None = None,
     source_refs: list[dict] | None = None,
     quotes: list[dict] | None = None,
+    xi_metadata: dict | None = None,
 ) -> str:
     try:
         analysis = await rt.dehydrator.analyze(content)
@@ -91,6 +92,7 @@ async def store_pinned(
             meaning=meaning,
             media=media,
             defer_derived_index=True,
+            xi_metadata=xi_metadata,
         )
     post_index = getattr(rt.bucket_mgr, "_index_after_update", None)
     if callable(post_index):

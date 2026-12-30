@@ -40,7 +40,12 @@ from .. import _runtime as rt
 from ..plan.core import is_letter_bucket
 from utils import parse_bool, parse_iso_datetime
 from ._date_range import bucket_in_created_range
-from ._shared import bucket_has_tags, footprint_reader, render_within_budget
+from ._shared import (
+    bucket_has_tags,
+    footprint_reader,
+    is_never_digested_bucket,
+    render_within_budget,
+)
 from ._verbatim import render_stored_bucket
 
 # U-07 fix: throttle the sampling-fallback INFO log to once per 5 minutes.
@@ -72,27 +77,42 @@ _PIN_BUDGET_NOTICE = (
 )
 
 
-def _can_surface(bucket: dict) -> bool:
+def _peek_revoked_entries():
+    from ombrebrain.storage.operation_receipts import peek_om_revoked_entries
+
+    bm = getattr(rt, "bucket_mgr", None)
+    buckets_dir = getattr(bm, "base_dir", None) or getattr(bm, "buckets_dir", None)
+    return peek_om_revoked_entries(buckets_dir) if buckets_dir is not None else []
+
+
+def _can_surface(bucket: dict, revoked_entries=None) -> bool:
     if not _SURFACE_POLICY.evaluate_bucket(bucket, mode="spontaneous").allowed:
         return False
     import os as _os
 
     from ombrebrain.policy.surfacing import evaluate_xi_visibility
-    from ombrebrain.storage.operation_receipts import peek_om_revoked_entries
 
     trusted_dom = _os.environ.get("OM_XI_TRUSTED_DOMAIN_KEY", "").strip()
-    bm = getattr(rt, "bucket_mgr", None)
-    buckets_dir = getattr(bm, "base_dir", None) or getattr(bm, "buckets_dir", None)
-    revoked_entries = peek_om_revoked_entries(buckets_dir) if buckets_dir is not None else ()
-    if not evaluate_xi_visibility(
+    if revoked_entries is None:
+        revoked_entries = _peek_revoked_entries()
+    decision = evaluate_xi_visibility(
         bucket,
         purpose="turn_reply",
         domain_key=trusted_dom or None,
         strict_domain=True,
         revoked_entries=revoked_entries,
-    ).allowed:
-        return False
-    return True
+    )
+    if decision.allowed:
+        return True
+    # 呼吸面保留核心准则豁免：pinned/permanent/anchor 不因 digested 被隐藏；
+    # 其它 M1 隔离/撤回原因照旧生效，/api/xi/recall 继续保持严格 digested 隐藏。
+    if (
+        decision.reasons
+        and set(decision.reasons) <= {"digested"}
+        and is_never_digested_bucket(bucket)
+    ):
+        return True
+    return False
 
 
 def _budget_notice(*, omitted: int, used: int, limit: int) -> str:
@@ -283,6 +303,8 @@ async def surface_default(
 
     surfacing_cfg = rt.config.get("surfacing", {}) or {}
     _footprint = footprint_reader()
+    # Batch visibility filter: one read-only revocation snapshot per surfacing call.
+    revoked_entries = _peek_revoked_entries()
 
     # --- pinned/permanent 桶置顶（protected 仅防衰减，不主动浮现）---
     # 排除 letter 桶：letter 的 importance=10 不代表核心准则。
@@ -295,7 +317,7 @@ async def surface_default(
             or b["metadata"].get("type") == "permanent"
         )
         and not parse_bool(b["metadata"].get("protected"), default=False)
-        and _can_surface(b)
+        and _can_surface(b, revoked_entries=revoked_entries)
         and not is_letter_bucket(b)
         and not b["metadata"].get("anchor", False)  # 防御：anchor 是坐标系，永不主动浮现，即使 pinned
     ]
@@ -331,7 +353,7 @@ async def surface_default(
     # --- 未解决桶 ---
     unresolved = [
         b for b in all_buckets_non_anchor
-        if _can_surface(b)
+        if _can_surface(b, revoked_entries=revoked_entries)
         and not b["metadata"].get("resolved", False)
         and not is_letter_bucket(b)
         and b["metadata"].get("type") not in ("permanent", "feel", "plan", "letter", "self", "i")
@@ -606,7 +628,7 @@ async def surface_default(
             shown_ids = {b["id"] for b in candidates}
             resolved_pool = [
                 b for b in all_buckets_in_range
-                if _can_surface(b)
+                if _can_surface(b, revoked_entries=revoked_entries)
                 and b["metadata"].get("resolved", False)
                 and b["id"] not in shown_ids
                 and not is_letter_bucket(b)

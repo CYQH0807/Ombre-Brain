@@ -308,13 +308,14 @@ async def dispatch(
         norm_xi_refs = list(dict.fromkeys(str(x).strip() for x in xi_source_refs if str(x).strip()))
     elif isinstance(xi_source_refs, str) and xi_source_refs.strip():
         norm_xi_refs = list(dict.fromkeys(x.strip() for x in xi_source_refs.split(",") if x.strip()))
-    has_m1_params = bool(
-        clean_op_id or clean_domain_key or norm_xi_refs or clean_origin or is_non_reality or force_dont_surface
-    )
-    if (feel or pinned) and has_m1_params:
+    # feel / pinned 分支可以直接把轻量 M1 元数据（域隔离、根来源、非现实/禁浮现）
+    # 原子写进新桶 frontmatter；但它们没有可靠的 operation_id 回执链路，显式传入
+    # operation_id 时仍明确拒绝，避免静默降级成无回执写入。
+    if (feel or pinned) and clean_op_id:
         branch_name = "feel" if feel else "pinned"
         raise ToolInputError(
-            f"CAPABILITY_UNAVAILABLE: {branch_name} 分支暂不支持 M1 可靠回执、域隔离或根来源元数据，拒绝静默降级。"
+            f"CAPABILITY_UNAVAILABLE: {branch_name} 分支不支持 operation_id 回执；"
+            "请移除 operation_id 后重试，轻量域/来源/非现实元数据仍可写入。"
         )
     op_digest = hashlib.sha256(
         json.dumps(
@@ -337,10 +338,10 @@ async def dispatch(
         bm = getattr(rt, "bucket_mgr", None)
         buckets_dir = getattr(bm, "base_dir", None) or getattr(bm, "buckets_dir", None)
         if buckets_dir is not None:
-            from ombrebrain.storage.operation_receipts import get_om_receipt_store
-
-            receipt_store = get_om_receipt_store(buckets_dir)
             if clean_op_id:
+                from ombrebrain.storage.operation_receipts import get_om_receipt_store
+
+                receipt_store = get_om_receipt_store(buckets_dir)
                 try:
                     existing_rcpt = receipt_store.get_receipt(clean_op_id)
                 except Exception as exc:
@@ -368,8 +369,22 @@ async def dispatch(
                         f"[xi_receipt:op={clean_op_id},bucket={existing_rcpt['bucket_id']},"
                         f"action={existing_rcpt['action']},rev={existing_rcpt['revision']},reliable=1,replayed=1]"
                     )
-            if norm_xi_refs and receipt_store.is_any_revoked(norm_xi_refs, domain_key=clean_domain_key or None):
-                raise ToolInputError("REVOKED_SOURCE: 引用的根来源已被撤回，拒绝写入。")
+            if norm_xi_refs:
+                if receipt_store is not None:
+                    sources_revoked = receipt_store.is_any_revoked(
+                        norm_xi_refs, domain_key=clean_domain_key or None
+                    )
+                else:
+                    # Ordinary hold without operation_id must not depend on (or create)
+                    # the receipt ledger; read-only lookup still enforces revocations.
+                    from ombrebrain.storage.operation_receipts import peek_om_revoked_targets
+
+                    revoked_targets = peek_om_revoked_targets(
+                        buckets_dir, domain_key=clean_domain_key or None
+                    )
+                    sources_revoked = any(ref in revoked_targets for ref in norm_xi_refs)
+                if sources_revoked:
+                    raise ToolInputError("REVOKED_SOURCE: 引用的根来源已被撤回，拒绝写入。")
 
         source_refs = _prepare_source_refs(source_content, source_ranges)
         quotes_list = _prepare_quotes(quotes)
@@ -664,6 +679,7 @@ async def _store(
             media=media,
             source_refs=source_refs,
             quotes=quotes_list,
+            xi_metadata=xi_metadata,
         )
         return result
 
@@ -680,6 +696,7 @@ async def _store(
             explicit_domain=explicit_domain,
             source_refs=source_refs,
             quotes=quotes_list,
+            xi_metadata=xi_metadata,
         )
         return result
 

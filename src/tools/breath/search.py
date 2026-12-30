@@ -42,7 +42,7 @@ from ..plan.core import is_letter_bucket
 from ombrebrain.storage.attribution import names_from_config
 from ombrebrain.storage.quote_store import quotes_from_metadata, render_quotes
 from ._date_range import bucket_in_created_range, parse_created_range
-from ._shared import bucket_has_tags, footprint_reader
+from ._shared import bucket_has_tags, footprint_reader, is_never_digested_bucket
 from ._verbatim import render_stored_bucket
 from utils import count_tokens_approx, parse_bool
 
@@ -54,28 +54,47 @@ _SEMANTIC_DISABLED_NOTE = "[检索降级：语义索引暂不可用，本次仅�
 _BUDGET_NOTICE = "[token 预算不足：命中的下一条记忆未被截断或摘要，请提高 max_tokens 后重试。]"
 
 
-def _can_surface_search(bucket: dict, mode: str = "search") -> bool:
+def _peek_revoked_entries():
+    from ombrebrain.storage.operation_receipts import peek_om_revoked_entries
+
+    bm = getattr(rt, "bucket_mgr", None)
+    buckets_dir = getattr(bm, "base_dir", None) or getattr(bm, "buckets_dir", None)
+    return peek_om_revoked_entries(buckets_dir) if buckets_dir is not None else []
+
+
+def _can_surface_search(
+    bucket: dict,
+    mode: str = "search",
+    revoked_entries=None,
+) -> bool:
     if not _SURFACE_POLICY.evaluate_bucket(bucket, mode=mode).allowed:
         return False
     import os as _os
 
     from ombrebrain.policy.surfacing import evaluate_xi_visibility
-    from ombrebrain.storage.operation_receipts import peek_om_revoked_entries
 
     trusted_dom = _os.environ.get("OM_XI_TRUSTED_DOMAIN_KEY", "").strip()
-    bm = getattr(rt, "bucket_mgr", None)
-    buckets_dir = getattr(bm, "base_dir", None) or getattr(bm, "buckets_dir", None)
-    revoked_entries = peek_om_revoked_entries(buckets_dir) if buckets_dir is not None else ()
+    if revoked_entries is None:
+        revoked_entries = _peek_revoked_entries()
     purpose = "turn_reply" if mode == "automatic" else "explicit_user_query"
-    if not evaluate_xi_visibility(
+    decision = evaluate_xi_visibility(
         bucket,
         purpose=purpose,
         domain_key=trusted_dom or None,
         strict_domain=True,
         revoked_entries=revoked_entries,
-    ).allowed:
-        return False
-    return True
+    )
+    if decision.allowed:
+        return True
+    # 呼吸面保留核心准则豁免：pinned/permanent/anchor 不因 digested 被隐藏；
+    # 其它 M1 隔离/撤回原因照旧生效，/api/xi/recall 继续保持严格 digested 隐藏。
+    if (
+        decision.reasons
+        and set(decision.reasons) <= {"digested"}
+        and is_never_digested_bucket(bucket)
+    ):
+        return True
+    return False
 
 
 # 给机器读的那一段的定界符。**这是一个契约，不是渲染的一部分。**
@@ -165,7 +184,13 @@ def _collapse_config(config) -> dict:
     return {"enabled": parse_bool(cfg.get("enabled", False), default=False), "keep": keep, "min_group": min_group}
 
 
-def collapse_covered(matches: list, pool: list, config, call_mode: str = "search") -> list:
+def collapse_covered(
+    matches: list,
+    pool: list,
+    config,
+    call_mode: str = "search",
+    revoked_entries=None,
+) -> list:
     """同款折叠——被同一条要义盖住的命中只留 keep 条，要义顶在第一条前面。
 
     「上次读到第几回」六条同款并排，读的人挑不出哪条是哪次；人记住的是"雨天读红楼梦总会停在某句上"
@@ -203,9 +228,16 @@ def collapse_covered(matches: list, pool: list, config, call_mode: str = "search
         gid = str(g.get("id")) if g is not None else ""
         if gid in big:
             n = seen.get(gid, 0)
-            if n == 0 and gid not in inserted and _can_surface_search(g, call_mode):
-                out.append(g)
-                inserted.add(gid)
+            if n == 0 and gid not in inserted:
+                if revoked_entries is None:
+                    gist_allowed = _can_surface_search(g, call_mode)
+                else:
+                    gist_allowed = _can_surface_search(
+                        g, call_mode, revoked_entries=revoked_entries
+                    )
+                if gist_allowed:
+                    out.append(g)
+                    inserted.add(gid)
             if n >= cfg["keep"]:
                 continue
             seen[gid] = n + 1
@@ -356,6 +388,9 @@ async def surface_search(
         created_from, created_to = parse_created_range(date_from, date_to)
 
     _footprint = footprint_reader()
+    # Batch visibility filter: one read-only revocation snapshot per call,
+    # shared by exact lookup, match filtering, hop expansion, and collapse.
+    revoked_entries = _peek_revoked_entries()
 
     # A full bucket id is an address, not a semantic query.  Resolve it before
     # embedding/BM25 work so callers can reliably read the on-disk source text
@@ -397,7 +432,7 @@ async def surface_search(
         if (
             not is_archived
             and meta.get("type") not in ("feel", "plan", "letter")
-            and _can_surface_search(exact_bucket)
+            and _can_surface_search(exact_bucket, revoked_entries=revoked_entries)
             and bucket_has_tags(meta, tag_filter)
             and bucket_in_created_range(exact_bucket, created_from, created_to)
         ):
@@ -479,7 +514,9 @@ async def surface_search(
                 continue
         elif meta.get("type") in ("feel", "plan", "letter"):
             continue
-        elif not _can_surface_search(bucket, call_mode):
+        elif not _can_surface_search(
+            bucket, call_mode, revoked_entries=revoked_entries
+        ):
             # 分开数：被「别主动拿给我」这类标记挡掉的条数要报给调用方。
             # 调用方现在只能靠解析渲染文本自己剔，而那条路失效的方向是
             # 「该藏的漏出来」——一个明确的计数能让静默失效变成可观测的。
@@ -497,7 +534,7 @@ async def surface_search(
     # 一跳扩展——命中旁边的（前后 / 同实体 / 已有链接）也进池子，交给重排决定去留
     if hop_config(getattr(rt, "config", None))["enabled"] and matches:
         try:
-            _pool = [b for b in all_for_hop if _can_surface_search(b, call_mode) and not is_letter_bucket(b)
+            _pool = [b for b in all_for_hop if _can_surface_search(b, call_mode, revoked_entries=revoked_entries) and not is_letter_bucket(b)
                      and (b.get("metadata") or {}).get("type") not in ("feel", "plan", "letter")]
             matches = hop_expand(matches, _pool, getattr(rt, "config", None))
         except Exception as exc:
@@ -507,7 +544,13 @@ async def surface_search(
     # 同款折叠（要义盖住的只留 keep 条，要义顶前面），截断之前做
     try:
         _before = len(matches)
-        matches = collapse_covered(matches, all_for_hop, getattr(rt, "config", None), call_mode)
+        matches = collapse_covered(
+            matches,
+            all_for_hop,
+            getattr(rt, "config", None),
+            call_mode,
+            revoked_entries=revoked_entries,
+        )
         rt.logger.info("op=breath_search phase=collapse pool=%d before=%d after=%d", len(all_for_hop), _before, len(matches))
     except Exception as exc:
         rt.logger.warning(f"collapse covered failed / 同款折叠失败: {exc}")
