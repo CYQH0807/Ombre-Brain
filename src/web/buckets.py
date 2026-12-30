@@ -104,6 +104,17 @@ def _xi_recall_valid_id(value) -> bool:
     )
 
 
+def _xi_recall_include_archive_enabled() -> bool:
+    import os as _os
+
+    return _os.environ.get("OMBRE_XI_RECALL_INCLUDE_ARCHIVE", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
 def _xi_recall_visible(
     bucket,
     *,
@@ -111,6 +122,7 @@ def _xi_recall_visible(
     domain_key: str = "",
     revoked_targets: set[str] | None = None,
     revoked_entries: list[tuple[str, str, str]] | None = None,
+    allow_archived: bool = False,
 ) -> bool:
     """Structured M1 visibility check across recall & breath (never blunt keyword bans)."""
     if not isinstance(bucket, dict):
@@ -118,8 +130,13 @@ def _xi_recall_visible(
     metadata = bucket.get("metadata")
     if not isinstance(metadata, dict):
         metadata = {}
+    hidden_types = (
+        _XI_RECALL_HIDDEN_TYPES - {"archived"}
+        if allow_archived
+        else _XI_RECALL_HIDDEN_TYPES
+    )
     bucket_type = str(metadata.get("type") or "dynamic").strip().lower()
-    if bucket_type in _XI_RECALL_HIDDEN_TYPES or is_letter_bucket(bucket):
+    if bucket_type in hidden_types or is_letter_bucket(bucket):
         return False
     from ombrebrain.policy.surfacing import evaluate_xi_visibility
 
@@ -130,6 +147,7 @@ def _xi_recall_visible(
         strict_domain=True,
         revoked_targets=revoked_targets,
         revoked_entries=revoked_entries,
+        allow_archived=allow_archived,
     ).allowed
 
 
@@ -314,11 +332,15 @@ async def _xi_recall_search(
         from ombrebrain.storage.operation_receipts import peek_om_revoked_entries
 
         revoked_entries = peek_om_revoked_entries(buckets_dir)
+    allow_archived = (
+        _xi_recall_include_archive_enabled()
+        and purpose in ("explicit_user_query", "turn_reply")
+    )
     candidate_limit = max(limit * 4, _XI_RECALL_CANDIDATE_FLOOR)
     visible_ids = None
     list_all = getattr(manager, "list_all", None)
     if callable(list_all):
-        active = await list_all(include_archive=False)
+        active = await list_all(include_archive=allow_archived)
         visible_ids = {
             bucket.get("id")
             for bucket in (active or [])
@@ -327,6 +349,7 @@ async def _xi_recall_search(
                 purpose=purpose,
                 domain_key=domain_key,
                 revoked_entries=revoked_entries,
+                allow_archived=allow_archived,
             )
             and _xi_recall_valid_id(bucket.get("id"))
         }
@@ -334,7 +357,7 @@ async def _xi_recall_search(
             return []
     search_kwargs = {
         "limit": candidate_limit,
-        "include_archive": False,
+        "include_archive": allow_archived,
         "vector_scores": {},
     }
     if visible_ids is not None:
@@ -361,6 +384,7 @@ async def _xi_recall_search(
             purpose=purpose,
             domain_key=domain_key,
             revoked_entries=revoked_entries,
+            allow_archived=allow_archived,
         ):
             continue
         item = _xi_recall_item(bucket, include_source_refs=include_source_refs)

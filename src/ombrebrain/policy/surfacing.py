@@ -50,7 +50,13 @@ class SurfacePolicyVM:
     def default(cls) -> "SurfacePolicyVM":
         return cls()
 
-    def evaluate_bucket(self, bucket: Mapping[str, Any] | None, mode: str | SurfaceMode) -> SurfaceDecision:
+    def evaluate_bucket(
+        self,
+        bucket: Mapping[str, Any] | None,
+        mode: str | SurfaceMode,
+        *,
+        allow_archived: bool = False,
+    ) -> SurfaceDecision:
         normalized_mode = _coerce_mode(mode)
         if not bucket:
             return SurfaceDecision(
@@ -69,7 +75,7 @@ class SurfacePolicyVM:
 
         if bucket_type == "tombstone" or _truthy(metadata.get("tombstone")):
             reasons.append("tombstone")
-        if bucket_type == "archived":
+        if bucket_type == "archived" and not allow_archived:
             reasons.append("archived")
         if metadata.get("deleted_at"):
             reasons.append("deleted")
@@ -215,6 +221,7 @@ def evaluate_xi_visibility(
     strict_domain: bool = False,
     revoked_targets: set[str] | frozenset[str] | None = None,
     revoked_entries: Iterable[tuple[str, str, str]] | None = None,
+    allow_archived: bool = False,
 ) -> SurfaceDecision:
     """Unified M1 structured visibility evaluation across recall and breath.
 
@@ -236,7 +243,11 @@ def evaluate_xi_visibility(
         mode = SurfaceMode.SEARCH
     else:
         mode = SurfaceMode.AUTOMATIC
-    base = SurfacePolicyVM.default().evaluate_bucket(bucket, mode=mode)
+    base = SurfacePolicyVM.default().evaluate_bucket(
+        bucket,
+        mode=mode,
+        allow_archived=allow_archived,
+    )
     reasons = list(base.reasons)
     if not isinstance(bucket, Mapping):
         return base
