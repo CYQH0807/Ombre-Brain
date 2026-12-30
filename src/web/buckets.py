@@ -182,8 +182,44 @@ def _xi_recall_item(bucket, *, include_source_refs: bool = False):
     if not isinstance(content, str) or not content.strip():
         return None
     item: dict = {"id": bucket_id, "text": content[:_XI_RECALL_MAX_TEXT_CHARS]}
+    meta = bucket.get("metadata") if isinstance(bucket.get("metadata"), dict) else {}
+    raw_origin = meta.get("xi_origin")
+    origin = raw_origin.strip().lower()[:64] if isinstance(raw_origin, str) else ""
+    if origin:
+        item["origin"] = origin
+    if origin == "dream" or _xi_recall_flag(meta.get("xi_non_reality")):
+        item["non_reality"] = True
+    raw_quotes = meta.get("quotes")
+    if isinstance(raw_quotes, list) and raw_quotes:
+        clean_quotes: list[dict[str, str]] = []
+        for raw_q in raw_quotes:
+            if len(clean_quotes) >= 3:
+                break
+            if isinstance(raw_q, str):
+                q_text = raw_q.strip()
+                q_speaker = ""
+                q_at = ""
+            elif isinstance(raw_q, dict):
+                q_text = str(raw_q.get("text") or "").strip()
+                q_speaker = str(raw_q.get("speaker") or "").strip()[:40]
+                q_at = str(raw_q.get("at") or "").strip()[:32]
+            else:
+                continue
+            if (
+                not q_text
+                or len(q_text) > 100
+                or any(ord(ch) < 32 or ord(ch) == 127 for ch in q_text)
+            ):
+                continue
+            q_entry: dict[str, str] = {"text": q_text}
+            if q_speaker and not any(ord(ch) < 32 or ord(ch) == 127 for ch in q_speaker):
+                q_entry["speaker"] = q_speaker
+            if q_at and not any(ord(ch) < 32 or ord(ch) == 127 for ch in q_at):
+                q_entry["at"] = q_at
+            clean_quotes.append(q_entry)
+        if clean_quotes:
+            item["quotes"] = clean_quotes
     if include_source_refs:
-        meta = bucket.get("metadata") if isinstance(bucket.get("metadata"), dict) else {}
         refs: list[str] = []
         for field in ("xi_source_refs", "source_refs"):
             raw = meta.get(field)

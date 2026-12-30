@@ -430,6 +430,207 @@ async def test_om_hold_dream_decoupled_from_dont_surface_and_keeps_non_merge(
 
 
 @pytest.mark.asyncio
+async def test_om_xi_recall_http_dream_recall_provenance_and_negative_guards(
+    tmp_path: Path, monkeypatch
+):
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+    import httpx
+    import web.buckets as buckets_web
+
+    bm, buckets_dir = _setup_runtime(tmp_path)
+    query = "鲸鱼"
+
+    await hold_dispatch(
+        content="梦里的鲸鱼穿过夜间走廊",
+        meaning="同域梦境",
+        domain="梦",
+        domain_key="dom_dream",
+        xi_source_refs=["orig_http_dream"],
+        origin="dream",
+        non_reality=True,
+    )
+    await hold_dispatch(
+        content="普通事实：鲸鱼走廊旁边有一家咖啡馆",
+        meaning="同域事实",
+        domain="日常",
+        domain_key="dom_dream",
+        xi_source_refs=["orig_http_fact"],
+        origin="user_text",
+    )
+    await hold_dispatch(
+        content="被显式静音的鲸鱼走廊梦境",
+        meaning="静音梦境",
+        domain="梦",
+        domain_key="dom_dream",
+        xi_source_refs=["orig_http_muted"],
+        origin="dream",
+        dont_surface=True,
+    )
+    await hold_dispatch(
+        content="另一域的鲸鱼走廊梦境",
+        meaning="跨域梦境",
+        domain="梦",
+        domain_key="dom_other",
+        xi_source_refs=["orig_http_other"],
+        origin="dream",
+        non_reality=True,
+    )
+    await hold_dispatch(
+        content="被撤回的鲸鱼走廊梦境",
+        meaning="撤回梦境",
+        domain="梦",
+        domain_key="dom_dream",
+        xi_source_refs=["orig_http_revoked"],
+        origin="dream",
+        non_reality=True,
+    )
+    store = get_om_receipt_store(buckets_dir)
+    store.record_revocation(
+        revocation_id="rev_http_dream_1",
+        domain_key="dom_dream",
+        target_type="source_original",
+        target_id="orig_http_revoked",
+        revoked_version=1,
+    )
+    flag_revoked_id = await bm.create(
+        content="标记为已撤回的鲸鱼走廊梦境",
+        tags=["梦"],
+        importance=6,
+        domain=["梦"],
+        xi_metadata={
+            "xi_domain_key": "dom_dream",
+            "xi_origin": "dream",
+            "xi_non_reality": True,
+            "xi_revoked": True,
+        },
+    )
+
+    buckets = await bm.list_all(include_archive=True)
+    by_content = {str(b.get("content") or ""): b for b in buckets}
+    dream_bucket = by_content["梦里的鲸鱼穿过夜间走廊"]
+    fact_bucket = by_content["普通事实：鲸鱼走廊旁边有一家咖啡馆"]
+    muted_bucket = by_content["被显式静音的鲸鱼走廊梦境"]
+    other_bucket = by_content["另一域的鲸鱼走廊梦境"]
+    revoked_bucket = by_content["被撤回的鲸鱼走廊梦境"]
+
+    dream_meta = dream_bucket["metadata"]
+    assert dream_meta["xi_domain_key"] == "dom_dream"
+    assert dream_meta["xi_origin"] == "dream"
+    assert dream_meta["xi_non_reality"] is True
+    assert not dream_meta.get("dont_surface")
+    assert muted_bucket["metadata"]["dont_surface"] is True
+
+    token = "t" * 40
+    monkeypatch.setenv("OMBRE_MCP_SERVICE_TOKEN", token)
+    monkeypatch.delenv("OM_XI_TRUSTED_DOMAIN_KEY", raising=False)
+    monkeypatch.setattr(buckets_web.sh, "bucket_mgr", bm)
+
+    class _FakeMcp:
+        def __init__(self):
+            self.routes = []
+
+        def custom_route(self, path, methods=None):
+            def _dec(fn):
+                self.routes.append(Route(path, fn, methods=methods or ["GET"]))
+                return fn
+
+            return _dec
+
+    fake_mcp = _FakeMcp()
+    buckets_web.register(fake_mcp)
+    app = Starlette(routes=fake_mcp.routes)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        dream_resp = await client.post(
+            "/api/xi/recall",
+            headers=headers,
+            json={
+                "query": query,
+                "limit": 8,
+                "purpose": "dream_recall",
+                "domain_key": "dom_dream",
+            },
+        )
+        assert dream_resp.status_code == 200
+        dream_payload = dream_resp.json()
+        assert dream_payload["purpose"] == "dream_recall"
+        dream_items = {item["id"]: item for item in dream_payload["items"]}
+        assert dream_bucket["id"] in dream_items
+        assert dream_items[dream_bucket["id"]]["origin"] == "dream"
+        assert dream_items[dream_bucket["id"]]["non_reality"] is True
+        assert fact_bucket["id"] in dream_items
+        fact_item = dream_items[fact_bucket["id"]]
+        assert fact_item.get("origin") == "user_text"
+        assert "non_reality" not in fact_item
+        for hidden_id in (
+            muted_bucket["id"],
+            other_bucket["id"],
+            revoked_bucket["id"],
+            flag_revoked_id,
+        ):
+            assert hidden_id not in dream_items
+
+        # Ordinary purposes must never surface dream buckets.
+        for purpose in ("turn_reply", "explicit_user_query", "proactive_contact"):
+            resp = await client.post(
+                "/api/xi/recall",
+                headers=headers,
+                json={
+                    "query": query,
+                    "limit": 8,
+                    "purpose": purpose,
+                    "domain_key": "dom_dream",
+                },
+            )
+            assert resp.status_code == 200
+            got = {item["id"] for item in resp.json()["items"]}
+            assert fact_bucket["id"] in got
+            for hidden_id in (
+                dream_bucket["id"],
+                muted_bucket["id"],
+                other_bucket["id"],
+                revoked_bucket["id"],
+                flag_revoked_id,
+            ):
+                assert hidden_id not in got
+
+        # Cross-domain dream_recall sees only the matching domain's dream.
+        cross_resp = await client.post(
+            "/api/xi/recall",
+            headers=headers,
+            json={
+                "query": query,
+                "limit": 8,
+                "purpose": "dream_recall",
+                "domain_key": "dom_other",
+            },
+        )
+        assert cross_resp.status_code == 200
+        cross_items = {item["id"]: item for item in cross_resp.json()["items"]}
+        assert other_bucket["id"] in cross_items
+        assert cross_items[other_bucket["id"]]["origin"] == "dream"
+        assert cross_items[other_bucket["id"]]["non_reality"] is True
+        assert dream_bucket["id"] not in cross_items
+        assert fact_bucket["id"] not in cross_items
+
+        # dream_recall without domain_key must not widen access to domain-bound buckets.
+        no_dom_resp = await client.post(
+            "/api/xi/recall",
+            headers=headers,
+            json={"query": query, "limit": 8, "purpose": "dream_recall"},
+        )
+        assert no_dom_resp.status_code == 200
+        no_dom_ids = {item["id"] for item in no_dom_resp.json()["items"]}
+        assert dream_bucket["id"] not in no_dom_ids
+        assert other_bucket["id"] not in no_dom_ids
+        assert fact_bucket["id"] not in no_dom_ids
+
+
+@pytest.mark.asyncio
 async def test_om_c5_i_fields_persisted_and_you_revocation_blocks_resurrection(tmp_path: Path):
     bm, _ = _setup_runtime(tmp_path)
     bid = await bm.create(content="自我认知演进", tags=["__i_candidate__"], importance=7)
