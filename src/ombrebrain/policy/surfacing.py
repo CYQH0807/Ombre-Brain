@@ -73,6 +73,43 @@ class SurfacePolicyVM:
             reasons.append("archived")
         if metadata.get("deleted_at"):
             reasons.append("deleted")
+        if _truthy(metadata.get("xi_revoked")):
+            reasons.append("xi_revoked")
+        if _truthy(metadata.get("xi_mark_incomplete")):
+            reasons.append("xi_mark_incomplete")
+        if metadata.get("xi_superseded_by") or metadata.get("i_superseded_by"):
+            if normalized_mode != SurfaceMode.DREAM:
+                reasons.append("superseded")
+
+        raw_tags = metadata.get("tags") or []
+        if isinstance(raw_tags, str):
+            tag_set = {t.strip().lower() for t in raw_tags.split(",") if t.strip()}
+        elif isinstance(raw_tags, (list, tuple, set)):
+            tag_set = {str(t).strip().lower() for t in raw_tags if str(t).strip()}
+        else:
+            tag_set = set()
+
+        is_i_candidate = (
+            "__i_candidate__" in tag_set
+            or bool(str(metadata.get("i_stage") or "").strip())
+            or bool(str(metadata.get("i_promoted_to") or "").strip())
+        )
+        if is_i_candidate and normalized_mode != SurfaceMode.DREAM:
+            reasons.append("i_candidate")
+
+        xi_origin = str(metadata.get("xi_origin") or "").strip().lower()
+        is_non_reality_dream = (
+            _truthy(metadata.get("xi_non_reality"))
+            or xi_origin == "dream"
+            or "dream" in tag_set
+        )
+        if is_non_reality_dream and normalized_mode in (
+            SurfaceMode.SPONTANEOUS,
+            SurfaceMode.AUTOMATIC,
+            SurfaceMode.IMPORTANCE,
+            SurfaceMode.SEARCH,
+        ):
+            reasons.append("non_reality_dream")
 
         # 核心准则与坐标系不可被消化。
         #
@@ -158,3 +195,114 @@ def _truthy(value: object) -> bool:
     if isinstance(value, str):
         return value.strip().lower() in {"1", "true", "yes", "on"}
     return bool(value)
+
+
+VALID_XI_PURPOSES = frozenset({
+    "turn_reply",
+    "proactive_contact",
+    "background_creation",
+    "long_term_review",
+    "explicit_user_query",
+})
+
+
+def evaluate_xi_visibility(
+    bucket: Mapping[str, Any] | None,
+    *,
+    purpose: str = "turn_reply",
+    domain_key: str | None = None,
+    strict_domain: bool = False,
+    revoked_targets: set[str] | frozenset[str] | None = None,
+    revoked_entries: Iterable[tuple[str, str, str]] | None = None,
+) -> SurfaceDecision:
+    """Unified M1 structured visibility evaluation across recall and breath.
+
+    Blocks I candidates, failed-mark buckets, superseded/archived buckets,
+    non-reality dreams, cross-domain buckets, and domain-matched revoked
+    sources/operations/buckets without blunt keyword banlists so ordinary
+    same-word facts remain recallable.
+
+    When ``strict_domain=True``, omitting ``domain_key`` does NOT widen
+    permissions: only legacy unscoped buckets (empty ``xi_domain_key``) are
+    visible, and domain-bound buckets require an exact domain match.
+    """
+    clean_purpose = str(purpose or "turn_reply").strip().lower()
+    if clean_purpose not in VALID_XI_PURPOSES:
+        clean_purpose = "turn_reply"
+    mode = SurfaceMode.SEARCH if clean_purpose == "explicit_user_query" else SurfaceMode.AUTOMATIC
+    base = SurfacePolicyVM.default().evaluate_bucket(bucket, mode=mode)
+    reasons = list(base.reasons)
+    if not isinstance(bucket, Mapping):
+        return base
+    metadata = bucket.get("metadata") or {}
+    if not isinstance(metadata, Mapping):
+        metadata = {}
+    bucket_id = str(bucket.get("id") or metadata.get("id") or "")
+    bucket_dom = str(metadata.get("xi_domain_key") or "").strip()
+    clean_query_dom = str(domain_key or "").strip()
+
+    # Strict cross-domain isolation:
+    # - With domain_key: bucket_dom MUST exactly match clean_query_dom.
+    # - With strict_domain=True and empty domain_key: ONLY legacy unscoped buckets
+    #   (bucket_dom == "") are visible; omitting domain_key never widens access.
+    if clean_query_dom:
+        if bucket_dom != clean_query_dom:
+            reasons.append("domain_mismatch")
+    elif strict_domain and bucket_dom:
+        reasons.append("domain_mismatch")
+
+    # Collect all identity anchors for revocation matching (including merged operation IDs).
+    refs = metadata.get("xi_source_refs") or []
+    if isinstance(refs, str):
+        refs = [r.strip() for r in refs.split(",") if r.strip()]
+    elif isinstance(refs, (list, tuple, set)):
+        refs = [str(r).strip() for r in refs if str(r).strip()]
+    else:
+        refs = []
+    op_ids = metadata.get("xi_operation_ids") or []
+    if isinstance(op_ids, str):
+        op_ids = [o.strip() for o in op_ids.split(",") if o.strip()]
+    elif isinstance(op_ids, (list, tuple, set)):
+        op_ids = [str(o).strip() for o in op_ids if str(o).strip()]
+    else:
+        op_ids = []
+    op_recs = metadata.get("xi_operation_records")
+    if isinstance(op_recs, Mapping):
+        op_ids.extend(str(k).strip() for k in op_recs.keys() if str(k).strip())
+    op_id = str(metadata.get("xi_operation_id") or "").strip()
+    check_ids = {cid for cid in (bucket_id, op_id, *op_ids, *refs) if cid}
+
+    # Active revocation check across bucket_id, all operation_ids, and root source_refs.
+    if revoked_targets and (check_ids & set(revoked_targets)):
+        if "xi_revoked" not in reasons:
+            reasons.append("xi_revoked")
+
+    if revoked_entries:
+        for row_dom, target_id, scope in revoked_entries:
+            if not target_id or target_id not in check_ids:
+                continue
+            row_dom_clean = str(row_dom or "").strip()
+            # Domain-scoped revocations only affect buckets in that exact domain;
+            # unscoped revocations only affect unscoped buckets.
+            if row_dom_clean != bucket_dom:
+                continue
+            if scope == "retract_memory_and_use" or (
+                scope in ("forbid_proactive_mention", "cancel_reminder", "pause_until_day_end")
+                and clean_purpose == "proactive_contact"
+            ):
+                if "xi_revoked" not in reasons:
+                    reasons.append("xi_revoked")
+                break
+
+    if clean_purpose in ("turn_reply", "proactive_contact"):
+        if _truthy(metadata.get("digested")) and "digested" not in reasons:
+            reasons.append("digested")
+        if _truthy(metadata.get("dont_surface")) and "dont_surface" not in reasons:
+            reasons.append("dont_surface")
+
+    return SurfaceDecision(
+        allowed=not reasons,
+        mode=clean_purpose,
+        bucket_id=bucket_id,
+        reasons=tuple(reasons),
+    )

@@ -55,7 +55,27 @@ _BUDGET_NOTICE = "[token 预算不足：命中的下一条记忆未被截断或�
 
 
 def _can_surface_search(bucket: dict, mode: str = "search") -> bool:
-    return _SURFACE_POLICY.evaluate_bucket(bucket, mode=mode).allowed
+    if not _SURFACE_POLICY.evaluate_bucket(bucket, mode=mode).allowed:
+        return False
+    import os as _os
+
+    from ombrebrain.policy.surfacing import evaluate_xi_visibility
+    from ombrebrain.storage.operation_receipts import peek_om_revoked_entries
+
+    trusted_dom = _os.environ.get("OM_XI_TRUSTED_DOMAIN_KEY", "").strip()
+    bm = getattr(rt, "bucket_mgr", None)
+    buckets_dir = getattr(bm, "base_dir", None) or getattr(bm, "buckets_dir", None)
+    revoked_entries = peek_om_revoked_entries(buckets_dir) if buckets_dir is not None else ()
+    purpose = "turn_reply" if mode == "automatic" else "explicit_user_query"
+    if not evaluate_xi_visibility(
+        bucket,
+        purpose=purpose,
+        domain_key=trusted_dom or None,
+        strict_domain=True,
+        revoked_entries=revoked_entries,
+    ).allowed:
+        return False
+    return True
 
 
 # 给机器读的那一段的定界符。**这是一个契约，不是渲染的一部分。**

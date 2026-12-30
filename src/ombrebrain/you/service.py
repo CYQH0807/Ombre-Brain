@@ -481,23 +481,32 @@ class YouService:
             # 证据集合，管不到正文——但「修改也要三次确认」是 poluz 定死的，
             # 改一句话就悄悄沿用旧收据等于绕开闸一。
             content_changed = str(observation["content"]) != same.content
-            receipts = () if content_changed else same.review_receipts
+            new_evidence_rev = evidence_digest(evidence)
+            evidence_changed = new_evidence_rev != same.evidence_revision
+            # Clear old confirmation receipts on content change, evidence revision
+            # change, OR prior expiration/revocation so replaying the same text and
+            # evidence cannot resurrect a revoked claim.
+            receipts = (
+                ()
+                if (content_changed or evidence_changed or same.lifecycle == "expired")
+                else same.review_receipts
+            )
             claim = replace(
                 same,
                 content=str(observation["content"]),
                 aspect=str(observation["aspect"]),
                 recall_policy=recall_policy,
                 evidence=evidence,
-                evidence_revision=evidence_digest(evidence),
+                evidence_revision=new_evidence_rev,
                 review_receipts=receipts,
                 # 正文一改就退回候选：已生效的那句话不能在没重新攒够三天的
                 # 情况下被换掉。
                 lifecycle="candidate"
-                if (same.lifecycle == "expired" or content_changed)
+                if (same.lifecycle == "expired" or content_changed or evidence_changed)
                 else same.lifecycle,
                 review_state="conflicting" if formal_conflicts else same.review_state,
                 conflicts_with=tuple(sorted(set((*same.conflicts_with, *formal_conflicts)))),
-                valid_from=None if content_changed else same.valid_from,
+                valid_from=None if (content_changed or evidence_changed or same.lifecycle == "expired") else same.valid_from,
                 valid_until=None,
                 needs_recompute=False,
             )
@@ -745,6 +754,8 @@ class YouService:
                     claim,
                     lifecycle="expired",
                     review_state="pending",
+                    review_receipts=(),
+                    valid_from=None,
                     valid_until=utc_now(),
                     needs_recompute=False,
                 ),

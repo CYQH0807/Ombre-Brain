@@ -539,7 +539,26 @@ def _coerce_iso_ts(value):
     _dt.fromisoformat(text.replace("Z", "+00:00"))
     return text
 
-_PASSTHROUGH_TOOL_FIELDS = ("i_superseded_by", "i_disputed_by", "anchor_candidate", "breath_touch_count")
+_PASSTHROUGH_TOOL_FIELDS = (
+    "i_superseded_by",
+    "i_disputed_by",
+    "i_supersedes",
+    "i_dream_offered",
+    "i_dream_offered_last",
+    "xi_operation_id",
+    "xi_operation_ids",
+    "xi_operation_records",
+    "xi_domain_key",
+    "xi_source_refs",
+    "xi_origin",
+    "xi_non_reality",
+    "xi_revoked",
+    "xi_revocation_version",
+    "xi_superseded_by",
+    "xi_mark_incomplete",
+    "anchor_candidate",
+    "breath_touch_count",
+)
 
 class BucketManager:
     """
@@ -1455,6 +1474,7 @@ class BucketManager:
         locked_by: str = "",
         writer_name: str = "",
         created: Any = None,
+        xi_metadata: Optional[dict] = None,
     ) -> str:
         """
         Create a new memory bucket, return bucket ID.
@@ -1647,6 +1667,14 @@ class BucketManager:
                 # 失败不阻塞写入主流程
                 logger.warning(f"first_of_kind check failed / 首次标记检测失败: {e}")
 
+        # M1 atomic persistence boundary: stamp operation identity, digest, domain,
+        # provenance, and visibility (including dont_surface/xi_non_reality for dreams)
+        # directly into the initial frontmatter write before the file lands on disk.
+        if isinstance(xi_metadata, dict):
+            for k, v in xi_metadata.items():
+                if v is not None:
+                    metadata[k] = v
+
         # --- Choose directory by type + primary domain ---
         # --- 按类型 + 主题域选择存储目录 ---
         if bucket_type == "permanent" or pinned:
@@ -1823,6 +1851,7 @@ class BucketManager:
         self,
         content: str,
         domain_filter: Optional[list[str]] = None,
+        xi_domain_key: Optional[str] = None,
     ) -> Optional[dict]:
         """Read Markdown directly for an exact match, bypassing derived caches."""
         expected = self._sanitize_text(content)
@@ -1831,13 +1860,18 @@ class BucketManager:
             for domain in (domain_filter or [])
             if str(domain).strip()
         }
+        want_xi_dom = None if xi_domain_key is None else str(xi_domain_key).strip()
         for _root, _fname, file_path in self._iter_md_files(self._active_dirs):
             bucket = self._load_bucket(file_path)
             if not bucket or bucket.get("content") != expected:
                 continue
             metadata = bucket.get("metadata", {})
-            if metadata.get("deleted_at"):
+            if metadata.get("deleted_at") or parse_bool(metadata.get("xi_revoked"), default=False):
                 continue
+            if want_xi_dom is not None:
+                bucket_xi_dom = str(metadata.get("xi_domain_key") or "").strip()
+                if bucket_xi_dom != want_xi_dom:
+                    continue
             domains = metadata.get("domain") or []
             if isinstance(domains, str):
                 domains = [domains]
@@ -2648,7 +2682,11 @@ class BucketManager:
                   # i_dream_dates  被 dream 见证过的日期列表（按天去重），升级门槛的唯一依据
                   # i_promoted_to  候选升级后指向的正式 I 桶 ID
                   # i_from_candidate 正式 I 桶指回它的候选桶 ID
-                  "i_stage", "i_dream_dates", "i_promoted_to", "i_from_candidate"):
+                  "i_stage", "i_dream_dates", "i_promoted_to", "i_from_candidate",
+                  "i_supersedes", "i_dream_offered", "i_dream_offered_last",
+                  "xi_operation_id", "xi_operation_ids", "xi_operation_records", "xi_domain_key", "xi_source_refs",
+                  "xi_origin", "xi_non_reality", "xi_revoked",
+                  "xi_revocation_version", "xi_superseded_by", "xi_mark_incomplete"):
             if k in kwargs:
                 if k == "weight" and kwargs[k] is not None:
                     post[k] = _clamp01(kwargs[k], _DEFAULT_VALENCE)
