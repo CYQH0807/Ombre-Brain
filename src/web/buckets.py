@@ -115,6 +115,17 @@ def _xi_recall_include_archive_enabled() -> bool:
     )
 
 
+def _xi_recall_semantic_enabled() -> bool:
+    import os as _os
+
+    return _os.environ.get("OMBRE_XI_RECALL_SEMANTIC", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
 def _xi_recall_visible(
     bucket,
     *,
@@ -355,10 +366,28 @@ async def _xi_recall_search(
         }
         if not visible_ids:
             return []
+    vector_scores: dict[str, float] = {}
+    if _xi_recall_semantic_enabled():
+        engine = getattr(sh, "embedding_engine", None)
+        search_similar = getattr(engine, "search_similar", None)
+        if callable(search_similar):
+            try:
+                pairs = await search_similar(query, top_k=candidate_limit)
+                vector_scores = {
+                    str(bid): float(score)
+                    for bid, score in (pairs or [])
+                    if _xi_recall_valid_id(bid)
+                }
+            except Exception as exc:
+                logger.warning(
+                    "xi recall semantic search failed; falling back to keyword/BM25: %s",
+                    type(exc).__name__,
+                )
+                vector_scores = {}
     search_kwargs = {
         "limit": candidate_limit,
         "include_archive": allow_archived,
-        "vector_scores": {},
+        "vector_scores": vector_scores,
     }
     if visible_ids is not None:
         search_kwargs["allowed_bucket_ids"] = visible_ids
@@ -374,7 +403,7 @@ async def _xi_recall_search(
         matches = await manager.search(
             query,
             limit=candidate_limit,
-            vector_scores={},
+            vector_scores=vector_scores,
         )
     items = []
     seen = set()
