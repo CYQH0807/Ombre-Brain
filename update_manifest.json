@@ -42,8 +42,8 @@
     },
     {
       "path": "src/bucket_manager.py",
-      "sha256": "04915dbd959c6c139f0400ff594d11bd476059c72fa47d6ea1617ab419a177d0",
-      "size": 202731
+      "sha256": "335368bab242b9e4a6ed105fcaf6c039d4cf906ec2d126b838e0efe725a0b504",
+      "size": 204298
     },
     {
       "path": "src/decay_engine.py",
@@ -327,8 +327,8 @@
     },
     {
       "path": "src/ombrebrain/policy/surfacing.py",
-      "sha256": "5013903a352955eed196a37253faed1ef8f4a37b7e1c2c5a21e0c77d24ab0b9b",
-      "size": 6568
+      "sha256": "82b15cf5c788f3fef09787bf34da6ac2178f0ec368fe94b02f45052419e531c2",
+      "size": 13105
     },
     {
       "path": "src/ombrebrain/policy/update_policy.py",
@@ -526,6 +526,11 @@
       "size": 3274
     },
     {
+      "path": "src/ombrebrain/storage/operation_receipts.py",
+      "sha256": "6cf2ef4e1bc97224301eebe038ccea3c730c629653fb912cf31c1c133f8ad841",
+      "size": 13954
+    },
+    {
       "path": "src/ombrebrain/storage/quote_store.py",
       "sha256": "e7e9f3a51a1ba12716961748829d73c2551ba6ff1b305979640118767df611a8",
       "size": 7046
@@ -607,8 +612,8 @@
     },
     {
       "path": "src/ombrebrain/you/service.py",
-      "sha256": "5dd01131dee7824e8dceb33d2f2279d07be751b996fd08eebd0b1e59f184fb7b",
-      "size": 36206
+      "sha256": "2b5e34f72e0e551371b7172660e817910c81f984d8bb7acca1b1e7e83bee4464",
+      "size": 36819
     },
     {
       "path": "src/ombrebrain/you/store.py",
@@ -632,8 +637,8 @@
     },
     {
       "path": "src/server.py",
-      "sha256": "32978865a641df938b5ac75bead4a4c7db42a4450199407e0b7d69416e72ed6a",
-      "size": 86221
+      "sha256": "7ca3be1f20140f6e74e115a5a3d304e42005d8bc6954c96994fffb66950498d6",
+      "size": 86680
     },
     {
       "path": "src/server_app.py",
@@ -647,8 +652,8 @@
     },
     {
       "path": "src/tools/_common.py",
-      "sha256": "24d69d6a6e51d82d0a75c49c4d0ede5835d798a8b9abfbbbe1b9a86884cf218e",
-      "size": 64024
+      "sha256": "0aed4901ca6a02494e375d05b1474094aaa51e2e5ae54602ba19c5f16cef6fe1",
+      "size": 69175
     },
     {
       "path": "src/tools/_relation_link.py",
@@ -682,13 +687,13 @@
     },
     {
       "path": "src/tools/breath/_shared.py",
-      "sha256": "a7ee7f6d5b11161415a9813e756a6088f46db3757a026de123edd6dbe064f69c",
-      "size": 3061
+      "sha256": "1ebfe59c77927648ec62bdd6df3e3025187f8e9581efd6a2b0a890bc8db476ec",
+      "size": 3537
     },
     {
       "path": "src/tools/breath/_verbatim.py",
-      "sha256": "47a1fec7412a7b1a48ea675f4ad1b1711f2f97b92aae10cc79d7ee7b2d066ced",
-      "size": 3039
+      "sha256": "973121d13d721b09bd9554f0a8cc396ba31ef3ad4b7712dadb9490617af0bc69",
+      "size": 4059
     },
     {
       "path": "src/tools/breath/catalog.py",
@@ -707,13 +712,13 @@
     },
     {
       "path": "src/tools/breath/search.py",
-      "sha256": "499e44a5a0efed4d3909f8ba5ff2f7f69f5231d41d144e48e0a0170a6f53ee2e",
-      "size": 28887
+      "sha256": "6917a9def556c76c0b359d4c2542e2f181e346eaa01844d853dd396a038c2503",
+      "size": 30977
     },
     {
       "path": "src/tools/breath/surface.py",
-      "sha256": "cae49956986205988f4227e01995895abe34bd1c4332fbef7413e7672bfa43f1",
-      "size": 29028
+      "sha256": "57b137df735d18d5fd7bbaf31c02b07540d31296e0ed1d673bfb545f6c6b9ba8",
+      "size": 30529
     },
     {
       "path": "src/tools/dream/__init__.py",
@@ -762,23 +767,23 @@
     },
     {
       "path": "src/tools/hold/__init__.py",
-      "sha256": "37aa37dd3e742c85fdd0c4f395ecd39dbbffa6a02a1ff8ec8e0c03d5a0f15dd9",
-      "size": 16585
+      "sha256": "f5a56ef02c3105599a659a9a9543cddb9e34556f38ec276c09b55cd80fed2603",
+      "size": 29555
     },
     {
       "path": "src/tools/hold/core.py",
-      "sha256": "8a8f189ffd13ff249bcc13bb2bce1cac591267ccaaa533d6016a0bb8ecb7066b",
-      "size": 4435
+      "sha256": "10b7ee9feab0e5bfcb2680bf7d893201ba9f385be80a8f5fc0f49cc05e5f7238",
+      "size": 4700
     },
     {
       "path": "src/tools/hold/feel.py",
-      "sha256": "46b8fbb0ca8cac8d904c347db4308ff91023afe99d99721fcc46441bbfa30017",
-      "size": 3501
+      "sha256": "f1315563b541507929a8702fe9281ac1c8108b26d9b23ee7caf41bf14cdff76a",
+      "size": 3573
     },
     {
       "path": "src/tools/hold/pinned.py",
-      "sha256": "33a9d53531d7e39f52ef4dc931ae2dac6b74fa869a4c2215fe8a7936f2299248",
-      "size": 4009
+      "sha256": "3ae7a5597ad33715d5778b9419bf973104789740503be02b4d31f936fac64fa1",
+      "size": 4085
     },
     {
       "path": "src/tools/i/__init__.py",
@@ -872,8 +877,8 @@
     },
     {
       "path": "src/web/buckets.py",
-      "sha256": "7d2a59b3125dc82ad1fe78207538401ba278f74a841ff08c882e9d6cf5354f3b",
-      "size": 50745
+      "sha256": "d6f7e130086f497bbfa641bb618c43c552de3f020323dc70cfe30df0fb556756",
+      "size": 79938
     },
     {
       "path": "src/web/config_api.py",
