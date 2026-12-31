@@ -11,7 +11,7 @@ from ombrebrain.storage.attribution import (
     split_third_party_speech,
 )
 from ombrebrain.storage.relation_store import relation_hint
-from utils import count_tokens_approx, strip_wikilinks
+from utils import count_tokens_approx, parse_bool, strip_wikilinks
 
 from .. import _runtime as rt
 
@@ -22,26 +22,6 @@ def stored_bucket_content(bucket: dict) -> str:
     if not isinstance(content, str):
         raise TypeError("bucket content must be a string")
     return content
-
-
-def _miss_block(bucket: dict) -> str:
-    """Miss: meaning/media 元数据，和 tags/importance 一样是桶的基本信息之一。
-
-    meaning 是 list[str]（可能被反复触动过多次），逐条展示，不合并/不改写。
-    media 只给 path/title 元数据，不读取或内联文件内容。
-    """
-    meta = bucket.get("metadata", {}) or {}
-    lines = []
-    for item in meta.get("meaning") or []:
-        if item:
-            lines.append(f"💭 meaning: {item}")
-    for m in meta.get("media") or []:
-        if not isinstance(m, dict) or not m.get("path"):
-            continue
-        title = m.get("title")
-        label = f" ({title})" if title and title != m.get("path") else ""
-        lines.append(f"🖼️ media: {m['path']}{label}")
-    return ("\n" + "\n".join(lines)) if lines else ""
 
 
 def _affinity_meta(bucket: dict) -> str:
@@ -64,7 +44,33 @@ def _affinity_meta(bucket: dict) -> str:
         parts.append(f"[domain:{','.join(domains)}]")
     if tags:
         parts.append(f"[tags:{','.join(tags)}]")
+    is_dream = (
+        str(meta.get("xi_origin") or "").strip().lower() == "dream"
+        or parse_bool(meta.get("xi_non_reality"), default=False)
+    )
+    if is_dream:
+        parts.append("[source:dream/non_reality]")
     return (" " + " ".join(parts)) if parts else ""
+
+
+def _miss_block(bucket: dict) -> str:
+    """Miss: meaning/media 元数据，和 tags/importance 一样是桶的基本信息之一。
+
+    meaning 是 list[str]（可能被反复触动过多次），逐条展示，不合并/不改写。
+    media 只给 path/title 元数据，不读取或内联文件内容。
+    """
+    meta = bucket.get("metadata", {}) or {}
+    lines = []
+    for item in meta.get("meaning") or []:
+        if item:
+            lines.append(f"💭 meaning: {item}")
+    for m in meta.get("media") or []:
+        if not isinstance(m, dict) or not m.get("path"):
+            continue
+        title = m.get("title")
+        label = f" ({title})" if title and title != m.get("path") else ""
+        lines.append(f"🖼️ media: {m['path']}{label}")
+    return ("\n" + "\n".join(lines)) if lines else ""
 
 
 def render_stored_bucket(

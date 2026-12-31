@@ -2639,6 +2639,43 @@
       <div id="you-setting-msg" role="status" aria-live="polite" style="min-height:16px;margin-top:8px;font-size:12px;color:var(--text-dim);"></div>
     </div>
 
+    <!-- 自动召回：Claude Code / Codex / Gemini 钩子、记忆网关、Open WebUI、自制前端共用，每家单独开关。 -->
+    <div class="config-section" id="sec-autorecall" data-sgroup="basics">
+      <h3>自动召回 <span class="sec-en">Auto-recall</span></h3>
+      <p id="autorecall-description" style="font-size:12px;color:var(--text-dim);line-height:1.7;margin:4px 0 12px;">
+        <span style="display:block;">要在客户端那边装钩子或接上网关，见下方「接入的客户端」；没装的客户端不受影响。</span>
+        <span style="display:block;">开新窗口或压缩后接上上一段对话的最后几轮原文，当天第一次开窗附一次 dream。</span>
+        <span style="display:block;">说到「记得 / 上次 / 之前」或 Them 名册里的人名时，注入最相关的一条记忆；两路检索不一致就不注入。</span>
+        <span style="display:block;">每隔若干轮提醒正在聊天的模型考虑用 hold 存档。原文只存在这个记忆库里。</span>
+      </p>
+      <div class="hw-toggle-row" style="justify-content:space-between;gap:14px;">
+        <span id="autorecall-toggle-label">关闭</span>
+        <span class="hw-switch" id="autorecall-enabled-sw" role="switch" tabindex="0"
+          aria-checked="false" aria-labelledby="autorecall-toggle-label" aria-describedby="autorecall-description"
+          onclick="toggleAutorecallSetting(this)"
+          onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleAutorecallSetting(this);}"></span>
+        <input type="checkbox" id="autorecall-enabled" style="display:none" aria-hidden="true">
+      </div>
+      <div style="margin:14px 0 4px;font-size:13px;font-weight:600;">接入的客户端</div>
+      <div style="margin-bottom:6px;font-size:11px;color:var(--text-light);line-height:1.6;">每家单独开关：关掉的那家发来的请求只记到达时间，不存、不注入。总开关关着时全部不生效。各家装法详见仓库 deploy/clients/README.md。</div>
+      <div id="autorecall-clients" style="margin-bottom:12px;"></div>
+      <div class="config-row"><label>唤醒词</label><input type="text" id="cfg-ar-wake" placeholder="记得,上次,之前" maxlength="2000" /></div>
+      <div style="margin-top:-4px;padding-left:122px;font-size:11px;color:var(--text-light);">逗号分隔。Them 名册里的人名会自动算进来；宠物名、事物名等加在这里</div>
+      <div class="config-row"><label>名册人名唤醒</label><input type="checkbox" id="cfg-ar-names" style="width:auto;flex:none;accent-color:var(--accent);cursor:pointer;" /></div>
+      <div class="config-row"><label>hold 提醒间隔</label><input type="number" id="cfg-ar-reminder" min="0" max="500" /></div>
+      <div style="margin-top:-4px;padding-left:122px;font-size:11px;color:var(--text-light);">每多少轮提醒一次，0 = 不提醒</div>
+      <div class="config-row"><label>接续轮数</label><input type="number" id="cfg-ar-rounds" min="0" max="50" /></div>
+      <div class="config-row"><label>开窗附 dream</label><input type="checkbox" id="cfg-ar-dream" style="width:auto;flex:none;accent-color:var(--accent);cursor:pointer;" /></div>
+      <div class="config-row"><label>反向门 前 N 名</label><input type="number" id="cfg-ar-agree" min="0" max="20" /></div>
+      <div style="margin-top:-4px;padding-left:122px;font-size:11px;color:var(--text-light);">字面和向量两路的前 N 名里有同一条才注入；0 = 关闭（不推荐）</div>
+      <div class="config-row"><label>排除目录</label><input type="text" id="cfg-ar-exclude" placeholder="/Users/me/work, /srv/company" maxlength="10000" /></div>
+      <div style="margin-top:-4px;padding-left:122px;font-size:11px;color:var(--text-light);">逗号分隔。这些目录（含子目录）里的对话不存原文、不接续、不召回；网关按它的作用域名比</div>
+      <div class="config-row"><label>向量检索</label><input type="checkbox" id="cfg-ar-vector" style="width:auto;flex:none;accent-color:var(--accent);cursor:pointer;" /></div>
+      <div style="margin-top:10px;"><button class="btn-primary" onclick="saveAutorecallSettings()" title="保存 / Save" style="padding:0 14px;height:36px;display:inline-flex;align-items:center;gap:5px;"><i data-lucide="check"></i> 保存 Save</button></div>
+      <div id="autorecall-setting-msg" role="status" aria-live="polite" style="min-height:16px;margin-top:8px;font-size:12px;color:var(--text-dim);"></div>
+      <div id="autorecall-health" style="margin-top:10px;font-size:12px;line-height:1.7;"></div>
+    </div>
+
     <!-- ① 我 -->
     <div class="config-section" id="sec-me" data-sgroup="basics">
       <h3>我 <span class="sec-en">Me</span></h3>
@@ -2685,6 +2722,7 @@
         <div style="font-weight:600;font-size:13px;margin-bottom:6px;">急救安全问题 <span class="en">Recovery Question</span></div>
         <div style="font-size:12px;color:var(--text-dim);margin-bottom:8px;">忘记密码时，凭此问题重置密码进入急救模式。</div>
         <div id="settings-qa-form">
+          <div class="config-row"><label>当前密码</label><input type="password" id="settings-qa-current" autocomplete="current-password" placeholder="保存密保前验证当前密码" /></div>
           <div class="config-row"><label>安全问题</label><input type="text" id="settings-qa-q" placeholder="例：我第一只猫叫什么" /></div>
           <div class="config-row"><label>答案</label><input type="text" id="settings-qa-a" placeholder="答案（不区分大小写）" /></div>
           <button class="btn-primary" onclick="saveSecurityQuestion()" title="保存急救问题 / Save security question" style="margin-top:4px;padding:0 14px;height:36px;display:inline-flex;align-items:center;gap:5px;"><i data-lucide="shield"></i> 保存 Save</button>
@@ -2895,7 +2933,8 @@
           <span id="dehy-key-msg" style="margin-left:8px;font-size:11px;"></span>
         </div>
         <div style="margin-top:-4px;margin-bottom:12px;padding-left:122px;font-size:11px;color:var(--text-light);">留空不改。Key 保存后立即生效并写入 .env（重启持久）。</div>
-        <div class="config-row"><label>Max Tokens</label><input type="number" id="cfg-dehy-maxtokens" min="128" max="8192" /></div>
+        <div class="config-row"><label>通用/默认 Max Tokens</label><input type="number" id="cfg-dehy-maxtokens" min="128" max="8192" /></div>
+        <div class="config-row"><label>批量导入 Max Tokens</label><input type="number" id="cfg-dehy-import-maxtokens" min="1" max="9007199254740991" /></div>
         <div class="config-row"><label>Temperature</label><input type="number" id="cfg-dehy-temp" min="0" max="2" step="0.05" /></div>
       </div>
 
@@ -3079,12 +3118,18 @@
         <div style="font-weight:600;font-size:13px;margin-bottom:6px;">默认参数 <span class="en">Defaults</span><span style="font-weight:400;font-size:11px;color:var(--text-light);margin-left:6px;">（与「引擎」共用「保存」按钮）</span></div>
         <div class="config-row"><label>合并阈值</label><input type="number" id="cfg-merge" min="0" max="100" /></div>
         <div style="margin-top:-4px;padding-left:122px;font-size:11px;color:var(--text-light);">0-100，越高越难合并相似桶</div>
+        <div class="config-row"><label>重复调用提示</label><select id="cfg-sf-reuse-hint"><option value="true">开启</option><option value="false">关闭</option></select></div>
+        <div class="config-hint">在 MCP breath / dream 正文末尾提示本对话可复用结果，保存后即时生效。</div>
         <div class="config-row"><label>breath 默认桶数</label><input type="number" id="cfg-sf-breath-results" min="1" max="50" /></div>
         <div style="margin-top:-4px;padding-left:122px;font-size:11px;color:var(--text-light);">1-50。AI 调用 breath() 不指定 max_results 时使用此默认值</div>
         <div class="config-row"><label>breath 默认 token</label><input type="number" id="cfg-sf-breath-tokens" min="500" max="40000" step="500" /></div>
         <div style="margin-top:-4px;padding-left:122px;font-size:11px;color:var(--text-light);">500-40000。breath 单次返回总 token 上限；40000 为安全上限，不是默认值</div>
         <div class="config-row"><label>feel 历史 token</label><input type="number" id="cfg-sf-feel-tokens" min="500" max="20000" step="500" /></div>
         <div style="margin-top:-4px;padding-left:122px;font-size:11px;color:var(--text-light);">500-20000。dream / breath(domain=feel) 中新 feel 的全文预算</div>
+        <div class="config-row"><label>You 读回条数</label><input type="number" id="cfg-sf-you-results" min="1" max="50" /></div>
+        <div style="margin-top:-4px;padding-left:122px;font-size:11px;color:var(--text-light);">1-50，默认 6。You 读回最多返回几条认识；AI 传的 max_results 只能更少</div>
+        <div class="config-row"><label>You 读回 token</label><input type="number" id="cfg-sf-you-tokens" min="0" max="40000" step="100" /></div>
+        <div style="margin-top:-4px;padding-left:122px;font-size:11px;color:var(--text-light);">0-40000，默认 0 = 不限。设了上限时，装不下的那条会被跳过，后面装得下的照常返回</div>
         <div class="config-row"><label>时区</label><input type="text" id="cfg-timezone" list="cfg-timezone-options" placeholder="Asia/Shanghai" maxlength="64" /></div>
         <datalist id="cfg-timezone-options">
           <option value="Asia/Shanghai"></option>
@@ -3508,8 +3553,10 @@
     <div id="auth-setup-form" style="display:none;">
       <p style="font-size:13px;color:var(--text-dim);margin-bottom:16px;">首次使用，请设置访问密码 / First time here — please set an access password</p>
       <div id="auth-setup-remote-warning" style="display:none;text-align:left;font-size:12px;line-height:1.7;color:var(--warning,#d29922);background:rgba(210,153,34,0.12);border:1px solid rgba(210,153,34,0.4);border-radius:10px;padding:10px 12px;margin-bottom:14px;">
-        ⚠️ 检测到你不是从本机（localhost/127.0.0.1）访问的——首次设置密码的接口只信任本机连接，这里填了提交大概率会被服务端拒绝。<br>
-        请改为 SSH 登录服务器，在 <code>.env</code> 里设置 <code>OMBRE_DASHBOARD_PASSWORD</code> 后重启服务；或设置 <code>OMBRE_SETUP_TOKEN</code> 后用 <code>curl</code> 带 <code>X-Ombre-Setup-Token</code> 头远程调用一次 <code>/auth/setup</code>。
+        请到服务启动终端或日志查看设置码。容器部署请运行 <code>docker logs &lt;容器名&gt;</code>。<br>
+        Find the setup code in the server startup terminal or logs. For Docker, run <code>docker logs &lt;container&gt;</code>.<br>
+        如果配置了 <code>OMBRE_SETUP_TOKEN</code>，请使用该值。/ If configured, use <code>OMBRE_SETUP_TOKEN</code>.
+        <input type="password" id="auth-setup-code" placeholder="设置码 / Setup code" aria-label="设置码 / Setup code" autocomplete="off" style="display:block;width:100%;padding:10px 16px;border:1px solid var(--border);border-radius:10px;background:var(--surface-solid);color:var(--text);font-size:14px;margin-top:8px;" onkeydown="if(event.key==='Enter')doSetup()" />
       </div>
       <input type="password" id="auth-setup-pwd" placeholder="设置密码（至少6位）/ Password (6+ chars)" style="display:block;width:100%;padding:10px 16px;border:1px solid var(--border);border-radius:10px;background:var(--surface-solid);color:var(--text);font-size:14px;margin-bottom:10px;" />
       <input type="password" id="auth-setup-pwd2" placeholder="确认密码 / Confirm password" style="display:block;width:100%;padding:10px 16px;border:1px solid var(--border);border-radius:10px;background:var(--surface-solid);color:var(--text);font-size:14px;margin-bottom:12px;" onkeydown="if(event.key==='Enter')doSetup()" />
@@ -3709,15 +3756,6 @@ async function finishDashboardAuthentication() {
   return true;
 }
 
-// 只是浏览器地址栏的启发式判断，不是权威校验——服务端 auth.py 的
-// _setup_request_allowed 才是真正说了算的那道门（还要求没有代理转发头）。
-// 这里命中不了本机也提前提示，省得用户填完密码提交才被拒绝。
-function _isLikelyLoopbackHost() {
-  var h = (window.location.hostname || '').toLowerCase();
-  if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]') return true;
-  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
-}
-
 async function checkAuth() {
   var requestedGeneration = _dashboardAuthGeneration;
   try {
@@ -3731,8 +3769,7 @@ async function checkAuth() {
       document.getElementById('auth-login-form').style.display = 'none';
       document.getElementById('auth-recovery-form').style.display = 'none';
       document.getElementById('auth-overlay').style.display = 'flex';
-      var remoteWarn = document.getElementById('auth-setup-remote-warning');
-      if (remoteWarn) remoteWarn.style.display = _isLikelyLoopbackHost() ? 'none' : 'block';
+      document.getElementById('auth-setup-remote-warning').style.display = data.setup_requires_code === true ? 'block' : 'none';
       return false;
     } else if (data.authenticated) {
       document.getElementById('auth-overlay').style.display = 'none';
@@ -3764,10 +3801,11 @@ async function readAuthFailure(resp, fallback) {
     if (resp.status === 403 && error === 'Cross-origin request rejected') {
       return '反向代理来源校验失败（HTTP 403）。请让 nginx 保留 Host、X-Forwarded-Host、X-Forwarded-Proto，并配置 OMBRE_TRUSTED_PROXY_CIDRS。';
     }
-    if (resp.status === 403 && error.indexOf('local-only') !== -1) {
-      return '首次设置密码只信任本机连接（HTTP 403）。请 SSH 登录服务器，在 .env 里设置 '
-        + 'OMBRE_DASHBOARD_PASSWORD 后重启服务；或设置 OMBRE_SETUP_TOKEN 后用 curl 带 '
-        + 'X-Ombre-Setup-Token 头远程调用一次 /auth/setup。';
+    if (resp.status === 403 && error === 'Invalid setup code') {
+      return '设置码不正确，请核对后重试。/ Incorrect setup code. Check it and try again.';
+    }
+    if (resp.status === 403 && error === 'Setup code required') {
+      return '请在引导中输入设置码，或设置 OMBRE_DASHBOARD_PASSWORD 后重启服务。/ Enter the setup code, or set OMBRE_DASHBOARD_PASSWORD and restart.';
     }
     return error || fallback || ('登录请求失败（HTTP ' + resp.status + '）');
   } catch (_) {
@@ -3780,16 +3818,28 @@ async function doSetup() {
   const p2 = document.getElementById('auth-setup-pwd2').value;
   if (p1.length < 6) return showAuthError('密码至少6位');
   if (p1 !== p2) return showAuthError('两次密码不一致');
-  const resp = await fetch('/auth/setup', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({password: p1}) });
+  const codeField = document.getElementById('auth-setup-code');
+  const headers = new Headers({'Content-Type': 'application/json'});
+  if (document.getElementById('auth-setup-remote-warning')?.style.display === 'block') {
+    const code = codeField.value.trim();
+    if (!code) return showAuthError('请输入设置码。/ Enter the setup code.');
+    try {
+      headers.set('X-Ombre-Setup-Token', code);
+    } catch (_) {
+      return showAuthError('设置码格式无效，请核对后重试。/ Invalid setup code format. Check it and try again.');
+    }
+  }
+  const resp = await fetch('/auth/setup', { method: 'POST', headers, body: JSON.stringify({password: p1}) });
   if (!resp.ok) {
     return showAuthError(await readAuthFailure(resp, '设置失败'));
   }
+  if (codeField) codeField.value = '';
   // 可选：同时保存安全问题
   const q = (document.getElementById('auth-setup-q')?.value || '').trim();
   const a = (document.getElementById('auth-setup-a')?.value || '').trim();
   if (q && a) {
     try {
-      await fetch('/auth/security-question', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({question: q, answer: a}) });
+      await fetch('/auth/security-question', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({question: q, answer: a, current: p1.trim()}) });
     } catch (_) { /* 会话已经建立；可选安全问题保存失败不应卡住 Dashboard。 */ }
   }
   await finishDashboardAuthentication();
@@ -3882,13 +3932,16 @@ async function changePassword() {
 async function saveSecurityQuestion() {
   const q = document.getElementById('settings-qa-q').value.trim();
   const a = document.getElementById('settings-qa-a').value.trim();
+  const current = document.getElementById('settings-qa-current').value;
   const msgEl = document.getElementById('settings-qa-msg');
   if (!q || !a) { msgEl.style.color = 'var(--negative)'; msgEl.textContent = '问题和答案不能为空'; return; }
-  const resp = await authFetch('/auth/security-question', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({question: q, answer: a}) });
+  if (!current) { msgEl.style.color = 'var(--negative)'; msgEl.textContent = '请输入当前密码'; return; }
+  const resp = await fetch('/auth/security-question', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({question: q, answer: a, current}) });
   if (!resp) return;
   if (resp.ok) {
     msgEl.style.color = 'var(--accent)'; msgEl.textContent = '急救问题已保存';
     document.getElementById('settings-qa-a').value = '';
+    document.getElementById('settings-qa-current').value = '';
   } else {
     const d = await resp.json().catch(() => ({}));
     msgEl.style.color = 'var(--negative)'; msgEl.textContent = d.error || '保存失败';
@@ -4621,6 +4674,206 @@ async function toggleYouSetting(control) {
   }
 }
 
+var _autorecallBusy = false;
+
+function renderAutorecallSetting(data, message, isError) {
+  var enabled = !!(data && data.enabled);
+  setHwSwitch('autorecall-enabled', enabled);
+  var label = document.getElementById('autorecall-toggle-label');
+  if (label) label.textContent = enabled ? '开启' : '关闭';
+  if (data) {
+    document.getElementById('cfg-ar-wake').value = (data.wake_words || []).join(',');
+    document.getElementById('cfg-ar-names').checked = data.wake_on_names !== false;
+    document.getElementById('cfg-ar-reminder').value = data.reminder_every;
+    document.getElementById('cfg-ar-rounds').value = data.restore_rounds;
+    document.getElementById('cfg-ar-dream').checked = data.dream_on_start !== false;
+    document.getElementById('cfg-ar-agree').value = data.agree_top;
+    document.getElementById('cfg-ar-vector').checked = data.vector !== false;
+    document.getElementById('cfg-ar-exclude').value = (data.exclude_paths || []).join(', ');
+  }
+  var status = document.getElementById('autorecall-setting-msg');
+  if (status) {
+    var info = message;
+    if (!info && data) {
+      var st = data.store || {};
+      info = '已存 ' + (st.turns || 0) + ' 条原文，' + (st.links || 0) + ' 条连线，' + (st.sessions || 0) + ' 个对话';
+      if (enabled && !data.hook_token_configured) info += '。⚠️ 还没设置 hook token，钩子会被拒绝（401）';
+    }
+    status.textContent = info || '';
+    status.style.color = isError ? 'var(--negative)' : 'var(--text-dim)';
+  }
+}
+
+async function loadAutorecallSetting() {
+  try {
+    var response = await authFetch('/api/settings/autorecall');
+    if (!response) return;
+    var data = await readJsonSafe(response);
+    if (!response.ok) throw new Error(data.error || '加载失败');
+    renderAutorecallSetting(data, '', false);
+    renderAutorecallHealth(data);
+  } catch (error) {
+    renderAutorecallSetting(null, '加载失败', true);
+  }
+}
+
+async function postAutorecallSetting(payload) {
+  if (_autorecallBusy) {
+    renderAutorecallSetting(null, '上一次保存还没完成，请稍后再点', true);
+    return;
+  }
+  _autorecallBusy = true;
+  renderAutorecallSetting(null, '保存中…', false);
+  try {
+    var response = await authFetch('/api/settings/autorecall', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload),
+    });
+    if (!response) throw new Error('登录状态已失效');
+    var data = await readJsonSafe(response);
+    if (!response.ok) throw new Error(data.error || '保存失败');
+    renderAutorecallSetting(data, '', false);
+    renderAutorecallHealth(data);
+  } catch (error) {
+    await loadAutorecallSetting();
+    renderAutorecallSetting(null, error && error.message ? error.message : '保存失败', true);
+  } finally {
+    _autorecallBusy = false;
+  }
+}
+
+function autorecallAgo(iso) {
+  if (!iso) return '从没到过';
+  var sec = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (sec < 90) return '刚刚';
+  if (sec < 5400) return Math.round(sec / 60) + ' 分钟前';
+  if (sec < 172800) return Math.round(sec / 3600) + ' 小时前';
+  return Math.round(sec / 86400) + ' 天前';
+}
+
+// 各客户端：名字、装法、该有哪些事件。命令里的 {O} 换成当前面板地址。
+var AUTORECALL_CLIENTS = [
+  {id: 'claude', name: 'Claude Code', events: ['session-start', 'prompt', 'stop', 'session-end'],
+   cmd: 'curl -fsSL {O}/autorecall/client/install.py | python3 - --url {O}',
+   note: 'Windows：先 curl -o install.py 下载同一地址，再 python install.py --url …；卸载加 --uninstall；自检加 --check。'},
+  {id: 'codex', name: 'Codex CLI', events: ['session-start', 'prompt', 'stop'],
+   cmd: 'curl -fsSL {O}/autorecall/client/install.py | python3 - --url {O} --client codex',
+   note: '装完打开 codex 输入 /hooks，把 ob_hook.py 的几条逐个信任一次，否则不会执行。'},
+  {id: 'gemini', name: 'Gemini CLI（旧版 gemini 命令）', events: ['session-start', 'prompt', 'stop'],
+   cmd: 'curl -fsSL {O}/autorecall/client/install.py | python3 - --url {O} --client gemini',
+   note: '接替它的 Antigravity（agy）钩子格式不同，见下一项。'},
+  {id: 'antigravity', name: 'Antigravity CLI（agy，实验）', events: ['session-start', 'prompt', 'stop'],
+   cmd: 'curl -fsSL {O}/autorecall/client/install.py | python3 - --url {O} --client antigravity',
+   note: '未实测：原文从 agy 的记录文件里读，格式参照别的开源项目，agy 改版后可能失效。用过请到 GitHub issue 说说行不行，排查办法见 deploy/clients/README.md。'},
+  {id: 'gateway', name: '记忆网关（DeepSeek / GPT / Gemini API、Cherry Studio、ChatBox 等）', events: ['session-start', 'prompt', 'stop'],
+   cmd: 'curl -fsSLO {O}/autorecall/client/ob_gateway.py && OB_HOOK_TOKEN=你的token python3 ob_gateway.py --upstream https://api.deepseek.com/v1 --ob {O}',
+   note: '然后把聊天软件的 API 地址改成 http://127.0.0.1:18080/v1，API key 照填模型商的。'},
+  {id: 'openwebui', name: 'Open WebUI', events: ['session-start', 'prompt', 'stop'],
+   cmd: '', note: '管理员面板 → Functions → +，贴入仓库里的 deploy/openwebui/ob_filter.py，设为 Global，在 Valves 里填 OB 地址和 token。'},
+  {id: 'sdk', name: '自制前端（SDK）', events: ['session-start', 'prompt', 'stop'],
+   cmd: 'curl -fsSLO {O}/autorecall/client/ob_client.py', note: 'JavaScript 版把文件名换成 ob_client.mjs。用法见文件开头。'},
+];
+var AUTORECALL_EVENT_NAMES = {'session-start': '开窗', 'prompt': '提问', 'stop': '存回复', 'session-end': '关窗'};
+
+function autorecallClientCommand(c) {
+  return (c.cmd || '').split('{O}').join(window.location.origin);
+}
+
+function renderAutorecallClients(data) {
+  var box = document.getElementById('autorecall-clients');
+  if (!box || !data) return;
+  var switches = data.clients || {};
+  var arrived = (data.health && data.health.clients) || {};
+  box.innerHTML = AUTORECALL_CLIENTS.map(function (c) {
+    var on = switches[c.id] !== false;
+    var seen = arrived[c.id] || {};
+    var any = c.events.some(function (e) { return seen[e]; });
+    var status;
+    if (!any) {
+      status = '<span style="color:var(--text-light);">还没收到过</span>';
+    } else {
+      status = c.events.map(function (e) {
+        return '<span style="margin-right:10px;color:' + (seen[e] ? 'var(--text-dim)' : 'var(--negative)') + ';">'
+          + esc(AUTORECALL_EVENT_NAMES[e]) + '：' + esc(autorecallAgo(seen[e])) + '</span>';
+      }).join('');
+      // 提问之后过了十分钟还没有「存回复」：多半是回复那一环没接上。
+      var p = seen['prompt'] && new Date(seen['prompt']).getTime();
+      var r = seen['stop'] && new Date(seen['stop']).getTime();
+      if (p && (!r || r < p) && Date.now() - p > 600000) {
+        status += '<span style="color:var(--negative);">提问后没收到存回复</span>';
+      }
+      if (!on) status += '<span style="color:var(--text-light);">（已关：收到也不处理）</span>';
+    }
+    var cmd = autorecallClientCommand(c);
+    return '<div style="padding:8px 0;border-top:1px solid var(--border, rgba(0,0,0,.08));">'
+      + '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;">'
+      + '<input type="checkbox" ' + (on ? 'checked ' : '') + 'style="width:auto;flex:none;accent-color:var(--accent);" '
+      + 'onchange="toggleAutorecallClient(\'' + c.id + '\', this.checked)"> ' + esc(c.name) + '</label>'
+      + '<div style="margin:2px 0 0 24px;font-size:12px;">' + status + '</div>'
+      + (cmd ? '<div style="display:flex;gap:8px;align-items:center;margin:4px 0 0 24px;">'
+        + '<code style="flex:1;min-width:0;overflow-x:auto;white-space:nowrap;font-size:11px;padding:6px 8px;border-radius:8px;background:var(--bg-input, rgba(0,0,0,.05));">'
+        + esc(cmd) + '</code><button class="btn-secondary" onclick="copyAutorecallClient(\'' + c.id + '\')" '
+        + 'title="复制 / Copy" style="padding:4px 8px;font-size:12px;flex:none;">复制</button></div>' : '')
+      + (c.note ? '<div style="margin:2px 0 0 24px;font-size:11px;color:var(--text-light);">' + esc(c.note) + '</div>' : '')
+      + '</div>';
+  }).join('');
+}
+
+function toggleAutorecallClient(id, on) {
+  var change = {};
+  change[id] = !!on;
+  postAutorecallSetting({clients: change});
+}
+
+function copyAutorecallClient(id) {
+  var c = AUTORECALL_CLIENTS.filter(function (x) { return x.id === id; })[0];
+  if (!c) return;
+  try { navigator.clipboard.writeText(autorecallClientCommand(c)); renderAutorecallSetting(null, '已复制', false); }
+  catch (e) { renderAutorecallSetting(null, '复制失败，请手动选中复制', true); }
+}
+
+function renderAutorecallHealth(data) {
+  renderAutorecallClients(data);
+  var box = document.getElementById('autorecall-health');
+  if (!box) return;
+  var h = (data && data.health) || {};
+  if (!data || !data.enabled) { box.innerHTML = ''; return; }
+  var html = '';
+  (h.warnings || []).forEach(function (w) {
+    html += '<div role="alert" style="margin-top:6px;padding:6px 10px;border-radius:8px;color:var(--negative);'
+      + 'border:1px solid var(--negative);">⚠ ' + esc(w) + '</div>';
+  });
+  if ((h.errors || []).length) {
+    html += '<details style="margin-top:6px;"><summary style="cursor:pointer;color:var(--text-dim);">最近的钩子报错（'
+      + h.errors.length + '）</summary>' + h.errors.map(function (e) {
+        return '<div style="color:var(--text-dim);">' + esc(String(e.at || '').replace('T', ' ').slice(0, 16))
+          + '　[' + esc(e.where || '') + '] ' + esc(e.message || '') + '</div>';
+      }).join('') + '</details>';
+  }
+  html += '<div style="margin-top:4px;color:var(--text-light);font-size:11px;">觉得没在存？装钩子的客户端可以自检：重新跑一键安装命令加 '
+    + '<code>--check</code>（Codex / Gemini 再加 <code>--client codex</code> / <code>--client gemini</code>）。</div>';
+  box.innerHTML = html;
+}
+
+function toggleAutorecallSetting(control) {
+  if (!control) return;
+  postAutorecallSetting({enabled: control.getAttribute('aria-checked') !== 'true'});
+}
+
+function saveAutorecallSettings() {
+  function num(id) { return parseInt(document.getElementById(id).value, 10); }
+  postAutorecallSetting({
+    wake_words: document.getElementById('cfg-ar-wake').value,
+    exclude_paths: document.getElementById('cfg-ar-exclude').value,
+    wake_on_names: document.getElementById('cfg-ar-names').checked,
+    reminder_every: num('cfg-ar-reminder'),
+    restore_rounds: num('cfg-ar-rounds'),
+    dream_on_start: document.getElementById('cfg-ar-dream').checked,
+    agree_top: num('cfg-ar-agree'),
+    vector: document.getElementById('cfg-ar-vector').checked,
+  });
+}
 
 var _themStateRevision = 0;
 var _themToggleBusy = false;
@@ -5372,6 +5625,7 @@ function activateDashboardTab(tab) {
         loadGithubStatus(),
         loadSamplingSettings(),
         loadYouSetting(),
+        loadAutorecallSetting(),
         loadThemSetting(),
         loadEnvVars(),
         loadHostVault(),
@@ -5819,7 +6073,7 @@ async function showDetail(id) {
       triggeredFeelsHtml +
       deletionRequestHtml +
       '<div class="detail-actions" style="display:flex;gap:8px;flex-wrap:wrap;margin:12px 0;">' +
-        '<button data-bucket-id="' + escAttr(id) + '" onclick="bucketPin(this.dataset.bucketId)" class="icon-btn">' + (meta.pinned ? '<i data-lucide="pin-off"></i> 取消钉选' : '<i data-lucide="pin"></i> 钉选') + '</button>' +
+        (b.can_pin === true ? '<button data-bucket-id="' + escAttr(id) + '" onclick="bucketPin(this.dataset.bucketId)" class="icon-btn">' + (meta.pinned ? '<i data-lucide="pin-off"></i> 取消钉选' : '<i data-lucide="pin"></i> 钉选') + '</button>' : '') +
         '<button data-bucket-id="' + escAttr(id) + '" onclick="bucketAnchor(this.dataset.bucketId)" class="icon-btn" title="anchor = 坐标系，不主动浮现，硬上限 24">' + (meta.anchor ? '<i data-lucide="anchor"></i> 释放 anchor' : '<i data-lucide="anchor"></i> 设为 anchor') + '</button>' +
         '<button data-bucket-id="' + escAttr(id) + '" onclick="bucketResolve(this.dataset.bucketId)" class="icon-btn">' + (meta.resolved ? '<i data-lucide="rotate-ccw"></i> 取消已解决' : '<i data-lucide="check"></i> 标记已解决') + '</button>' +
         '<button data-bucket-id="' + escAttr(id) + '" onclick="bucketForget(this.dataset.bucketId)" class="icon-btn">' + (meta.dont_surface ? '<i data-lucide="eye"></i> 重新允许浮现' : '<i data-lucide="eye-off"></i> 主动遗忘') + '</button>' +
@@ -7290,6 +7544,9 @@ async function refreshEmbInfo() {
       if (metaTxt) metaTxt += '<br>';
       metaTxt += '后台索引队列：待处理 ' + Number(queue.pending || 0)
         + ' · 重试中 ' + Number(queue.retrying || 0);
+      if (Number(queue.abandoned || 0) > 0) {
+        metaTxt += ' · 已放弃 ' + Number(queue.abandoned || 0);
+      }
       var circuit = queue.circuit || {};
       if (circuit.state === 'open') {
         metaTxt += ' · <span style="color:var(--negative,#c33)">' + _SV.warn
@@ -7769,7 +8026,7 @@ async function loadGithubStatus() {
       document.getElementById('gh-st-prefix').textContent = d.path_prefix || '（根目录）';
       var intervalLabels = {0:'关闭', 30:'每 30 分钟', 60:'每 1 小时', 360:'每 6 小时', 720:'每 12 小时', 1440:'每 24 小时'};
       document.getElementById('gh-st-interval').textContent = intervalLabels[autoMin] || (autoMin > 0 ? '每 ' + autoMin + ' 分钟' : '关闭');
-      document.getElementById('gh-st-time').textContent = d.last_sync ? new Date(d.last_sync).toLocaleString() : '从未';
+      document.getElementById('gh-st-time').textContent = d.last_sync ? new Date(d.last_sync).toLocaleString() : '暂无记录';
       document.getElementById('gh-st-status').innerHTML = ({idle:'待机', ok: _SV.ok+' 成功', error: _SV.err+' 失败'})[d.last_status] || esc(d.last_status);
       var errRow = document.getElementById('gh-st-error-row');
       if (d.last_error) {
@@ -7938,6 +8195,19 @@ async function loadOwnerBadge(cfg) {
   } catch (e) { /* ignore：徽标是锦上添花，失败不影响主流程 */ }
 }
 
+var IMPORT_MAX_TOKENS_DEFAULT = '8192';
+var IMPORT_MAX_TOKENS_MAX_SAFE = '9007199254740991';
+
+function normalizeImportMaxTokens(value) {
+  var raw = String(value == null ? '' : value).trim();
+  if (!/^\d+$/.test(raw)) return null;
+  raw = raw.replace(/^0+/, '') || '0';
+  if (raw === '0') return null;
+  if (raw.length > IMPORT_MAX_TOKENS_MAX_SAFE.length) return null;
+  if (raw.length === IMPORT_MAX_TOKENS_MAX_SAFE.length && raw > IMPORT_MAX_TOKENS_MAX_SAFE) return null;
+  return raw;
+}
+
 async function loadConfig() {
   try {
     var res = await authFetch('/api/config');
@@ -7951,6 +8221,7 @@ async function loadConfig() {
     var dehyNotice = document.getElementById('dehy-key-notice');
     if (dehyNotice) dehyNotice.style.display = cfg.dehydration.api_key_masked ? 'none' : '';
     document.getElementById('cfg-dehy-maxtokens').value = cfg.dehydration.max_tokens || 1024;
+    document.getElementById('cfg-dehy-import-maxtokens').value = normalizeImportMaxTokens(cfg.dehydration.import_max_tokens) || IMPORT_MAX_TOKENS_DEFAULT;
     document.getElementById('cfg-dehy-temp').value = cfg.dehydration.temperature != null
       ? cfg.dehydration.temperature : 0.1;
     document.getElementById('cfg-emb-enabled').value = cfg.embedding.enabled ? 'true' : 'false';
@@ -8014,9 +8285,12 @@ async function loadConfig() {
         : '裸机部署：保存后<b>重启服务</b>即监听新端口（留空=默认 18001）。';
     }
     var sf = cfg.surfacing || {};
+    document.getElementById('cfg-sf-reuse-hint').value = sf.reuse_hint !== false ? 'true' : 'false';
     document.getElementById('cfg-sf-breath-results').value = sf.breath_max_results || 20;
     document.getElementById('cfg-sf-breath-tokens').value = sf.breath_max_tokens || 20000;
     document.getElementById('cfg-sf-feel-tokens').value = sf.feel_max_tokens || 15000;
+    document.getElementById('cfg-sf-you-results').value = sf.you_max_results || 6;
+    document.getElementById('cfg-sf-you-tokens').value = sf.you_max_tokens || 0;
     document.getElementById('cfg-timezone').value = cfg.timezone || 'Asia/Shanghai';
     document.getElementById('config-readonly').innerHTML =
       'Transport（已保存）: <strong>' + esc(cfg.transport) + '</strong>'
@@ -8290,6 +8564,12 @@ async function saveEmbedKey() {
 
 async function saveConfig(persist) {
   var dehyTemperatureRaw = document.getElementById('cfg-dehy-temp').value.trim();
+  var dehyImportMaxTokensRaw = normalizeImportMaxTokens(document.getElementById('cfg-dehy-import-maxtokens').value);
+  var status = document.getElementById('config-status');
+  if (dehyImportMaxTokensRaw == null) {
+    status.innerHTML = '<span style="color:var(--negative)">' + _SV.err + ' 批量导入 Max Tokens 必须是 1 到 9007199254740991 之间的整数</span>';
+    return;
+  }
   var mergeThresholdRaw = document.getElementById('cfg-merge').value.trim();
   var dehyTemperature = dehyTemperatureRaw === '' ? NaN : Number(dehyTemperatureRaw);
   var mergeThreshold = mergeThresholdRaw === '' ? NaN : Number(mergeThresholdRaw);
@@ -8298,6 +8578,7 @@ async function saveConfig(persist) {
       model: document.getElementById('cfg-dehy-model').value,
       base_url: document.getElementById('cfg-dehy-url').value,
       max_tokens: parseInt(document.getElementById('cfg-dehy-maxtokens').value) || 1024,
+      import_max_tokens: dehyImportMaxTokensRaw,
       temperature: Number.isFinite(dehyTemperature) ? dehyTemperature : 0.1,
       api_format: (document.getElementById('cfg-dehy-format') || {value:'openai_compat'}).value || 'openai_compat',
     },
@@ -8310,14 +8591,16 @@ async function saveConfig(persist) {
     },
     merge_threshold: Number.isFinite(mergeThreshold) ? mergeThreshold : 75,
     surfacing: {
+      reuse_hint: document.getElementById('cfg-sf-reuse-hint').value === 'true',
       breath_max_results: parseInt(document.getElementById('cfg-sf-breath-results').value) || 20,
       breath_max_tokens: parseInt(document.getElementById('cfg-sf-breath-tokens').value) || 20000,
       feel_max_tokens: parseInt(document.getElementById('cfg-sf-feel-tokens').value) || 15000,
+      you_max_results: parseInt(document.getElementById('cfg-sf-you-results').value) || 6,
+      you_max_tokens: parseInt(document.getElementById('cfg-sf-you-tokens').value) || 0,
     },
     timezone: (document.getElementById('cfg-timezone').value || '').trim(),
     persist: persist,
   };
-  var status = document.getElementById('config-status');
   try {
     var res = await authFetch('/api/config', {
       method: 'POST',

@@ -62,6 +62,8 @@ Ombre Brain 的使用者是**模型自己**，不是它背后的人。所以这�
 可写入、可撤回**的——写下的是模型自己的判断，不经 LLM 转述。这两个开关不修改 MCP 鉴权，
 也不改变任一连接器上的其他工具。
 
+MCP 的 `breath` 浮现与 `dream` 非空结果默认在末尾附一行提示，说明结果已在本次对话历史中，可直接复用；找具体内容可用 `breath_search`。设置页关闭“重复调用提示”或设 `surfacing.reuse_hint: false` 可恢复原输出，保存后即时生效。
+
 ### 高频 7 个
 
 | 工具 | 一句话 |
@@ -118,7 +120,7 @@ Dashboard 上，`You` 只有一枚总开关，认识、证据、历史一概不�
 `breath`、目录模式与 `dream` 的输出里仍会带上关系 hint，读取侧不受影响。
 **当前版本只保留存量关系数据的展示，自动建立尚未接线**；接线之前不会有新关系产生。
 
-归档记忆若经 `breath_search` 命中，会显示 `trace(bucket_id="...", restore=True)`。只有在判断它对当下有帮助、值得再次回忆后才调用；`restore=True` 必须单独使用，查询本身不会改变记忆状态。
+归档记忆若经 `breath_search` 命中，会显示 `trace(bucket_id="...", restore=True)`。只有在判断它对当下有帮助、值得再次回忆后才调用；`restore=True` 可同时显式传 `resolved` 和/或 `importance`，其他恢复约束见内部文档，查询本身不会改变记忆状态。
 
 > 给模型的完整使用约定（含示例、边界、返回提示）见 [docs/CLAUDE_PROMPT.md](docs/CLAUDE_PROMPT.md)；逐工具技术规格见 [docs/INTERNALS.md](docs/INTERNALS.md) §3。
 
@@ -468,6 +470,25 @@ Ombre-MCP-Token: 你的Token
 
 ---
 
+## Claude Code 自动召回（可选）/ Auto-recall for Claude Code
+
+只对 Claude Code 生效，默认关。打开后：
+
+- **开新窗口 / `/clear` / 压缩后**：自动接上同一个项目目录里上一段对话的最后 10 轮原文；当天第一次开窗再附一次 dream。
+- **说到「记得 / 上次 / 之前 / 来着」或 Them 名册里的人名**：注入最相关的一条记忆。字面和向量两路都认同才注入，拿不准就不注入，交给模型自己 breath_search。
+- **每满 30 轮**：提醒正在聊天的模型考虑用 hold 存档（只提醒，存不存由它决定）。
+- 对话原文存在记忆库的 `.autorecall/` 里，跟着 Dashboard 的 ZIP 备份走。
+
+**一键安装**：先给 OB 设一个 hook token（环境变量 `OMBRE_HOOK_TOKEN` 或 config.yaml 的 `hooks.token`），
+在 Dashboard「设置 → 自动召回」打开开关，然后把卡片里的这行命令复制到装了 Claude Code 的电脑上运行：
+
+```bash
+curl -fsSL <你的OB地址>/autorecall/client/install.py | python3 - --url <你的OB地址>
+```
+
+它会提示输入 token，先备份 `~/.claude/settings.json` 再只增改自己的钩子，最后告诉你连没连通。
+重开一个 Claude Code 窗口就生效。卸载加 `--uninstall`。详细说明和手动安装见 [deploy/claude-code-hooks/README.md](deploy/claude-code-hooks/README.md)。
+
 ## 从源码部署 / Deploy from Source
 
 适合想自己改代码或部署到 VPS 的用户。
@@ -509,7 +530,7 @@ location / {
 }
 ```
 
-外置代理还要在 `.env` 中把**直接连接 OB 的最后一跳代理 CIDR**加入 `OMBRE_TRUSTED_PROXY_CIDRS`，再 `docker compose ... up -d --force-recreate`。不要填写客户端公网 IP、域名或 `0.0.0.0/0`；非默认 HTTPS 端口应使用保留端口的 `$http_host`。v2.7.0 被 403 卡住、连热更新和重启都无法操作时，按 [运维文档的手动脱困步骤](docs/OPERATIONS.md#nginx-反代与-v270-脱困) 从宿主机升级。
+外置代理还要在 `.env` 中把**直接连接 OB 的最后一跳代理 CIDR**加入 `OMBRE_TRUSTED_PROXY_CIDRS`，再 `docker compose ... up -d --force-recreate`。不要填写客户端公网 IP、域名或 `0.0.0.0/0`；非默认 HTTPS 端口应使用保留端口的 `$http_host`。nginx 前面还有 CDN 或云负载均衡时，按 [运维文档「来源识别（4.1.4）」](docs/OPERATIONS.md#来源识别414) 处理，否则大家可能按 CDN 节点共用一把登录锁。v2.7.0 被 403 卡住、连热更新和重启都无法操作时，按 [运维文档的手动脱困步骤](docs/OPERATIONS.md#nginx-反代与-v270-脱困) 从宿主机升级。
 
 ### 不用 Docker（纯 Python）
 
@@ -703,13 +724,15 @@ docker compose -f deploy/docker-compose.yml up -d
 | `transport` | `stdio`（本地）/ `streamable-http`（远程） | Docker 部署用 `streamable-http` |
 | `dehydration.model` | 脱水/打标 LLM 模型 | `gemini-2.0-flash` |
 | `dehydration.base_url` | LLM API 地址 | `https://generativelanguage.googleapis.com/v1beta/openai/` |
-| `dehydration.max_tokens` | 模型最大输出 token | `4096`（必须足够大，否则 JSON 截断导致域分类失败） |
+| `dehydration.max_tokens` | 未指定专用预算时的默认输出 token | `4096`（必须足够大，否则 JSON 截断导致域分类失败） |
+| `dehydration.import_max_tokens` | 批量历史导入提取的独立输出预算；默认 8192，可按模型能力调整（最大值仅为 Dashboard/JSON 无损整数边界） | `8192` |
 | `dehydration.timeout_seconds` | LLM 请求超时秒数 | 国内服务器连云端 API 可设 `120` 或更高 |
 | `embedding.api_format` | `gemini`（云端）/ `ollama`（本地 bge-m3）/ `openai_compat` | `gemini` |
 | `embedding.model` | embedding 模型 | 云端 `gemini-embedding-001` / 本地 `bge-m3` |
 | `embedding.timeout_seconds` | 向量化请求超时秒数 | 国内服务器连云端 API 可设 `120` 或更高 |
 | `embedding.background_indexing` | 原文落盘后由耐久后台队列生成向量 | `true` |
 | `embedding.retry_base_seconds` / `retry_max_seconds` | 向量失败后的指数退避起点 / 上限 | `5` / `300` |
+| `embedding.abandon_after_failures` | 供应商正常时同一条向量仍失败几次后放弃重试（原文不受影响）；`0` 为永不放弃 | `0` |
 | `decay.lambda` | 衰减速率，越大越快忘 | `0.05` |
 | `merge_threshold` | 合并相似度阈值 (0-100) | `75` |
 | `hooks.token` | `/breath-hook` 的 HTTP token | 自托管公网建议设置 |

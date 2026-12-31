@@ -47,6 +47,8 @@ async def store_core(
     explicit_domain: list[str] | None = None,
     source_refs: list[dict] | None = None,
     quotes: list[dict] | None = None,
+    xi_metadata: dict | None = None,
+    commit_out: dict | None = None,
 ) -> str:
     metadata_fallback = False
     try:
@@ -97,7 +99,12 @@ async def store_core(
         meaning=meaning,
         media=media,
         test_data=test_data,
+        xi_metadata=xi_metadata,
     )
+
+    if isinstance(commit_out, dict):
+        commit_out["bucket_id"] = result_name
+        commit_out["action"] = "merged" if is_merged else "created"
 
     action = "合并→" if is_merged else "新建→"
     asyncio.create_task(check_plan_resolution(content, source_bucket_id=result_name))

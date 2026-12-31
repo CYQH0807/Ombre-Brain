@@ -123,7 +123,7 @@ Ombre-Brain/
 - **migrate_engine.py** — 完整记忆包导入：把 `/api/export` 产生的 zip 增量 merge 进当前系统；证据在任何桶写入前完成校验并按不可变语义安装；识别 ID 冲突（skip/overwrite/keep_both），兼容新旧 embedding schema。模型不一致或快照缺向量时写入耐久 outbox，不把网络调用放在恢复事务里。旧版无清单包可兼容导入并标记未验证；旧包缺被引用证据时保留事件桶但明确警告。
 - **ombrebrain/storage/vault_health.py** — Dashboard 与 `tools/check_buckets.py` 共用的只读健康检查：Markdown 解析、重复 ID、越界软链接、SQLite `quick_check`、孤儿向量、缺失且未进入 outbox 的向量。
 - **migration_engine.py** — embedding 后端切换（local ↔ api）时后台全量重算向量：先写 `embeddings.db.migrating`、跑完原子 swap；断点续传 + 失败跳过 + 进度文件供前端轮询。
-- **github_sync.py** — 把 `buckets_dir` 下的 `.md`、`_sources/src_<sha256>.source` 与可选 `.you/you.sqlite3` 事务快照经 GitHub Git Trees API 批量提交做云端备份（不传 embeddings.db）；备份前交叉检查全部 `source_refs`，并在清单标记引用闭包完整。恢复时先暂存并复核全部 blob、清单、证据哈希、UTF-8、引用闭包、`You` schema 与目标大小上限，再发布。支持手动 + 定时自动同步，路由在 `web/github.py`。原文和 `You` 派生状态都会进入仓库，运维必须使用可信私有仓库。
+- **github_sync.py** — 把 `buckets_dir` 下的 `.md`、`_sources/src_<sha256>.source` 与可选 `.you/you.sqlite3` 事务快照经 GitHub Git Trees API 批量提交做云端备份（不传 embeddings.db）；备份前交叉检查全部 `source_refs`，并在清单标记引用闭包完整。恢复时先暂存并复核全部 blob、清单、证据哈希、UTF-8、引用闭包、`You` schema 与目标大小上限，再发布。支持手动 + 定时自动同步，路由在 `web/github.py`。上传历史按 repo/branch/path_prefix 保存在 `<buckets_dir>/_github_sync_state.json`（不进入备份或桶列表），恢复时间单独记录。自动同步启动后先验证连接，再按最后上传成功时间计算到期：无历史或已到期立即补跑，失败后按同步间隔与 30 分钟中的较小值重试。原文和 `You` 派生状态都会进入仓库，运维必须使用可信私有仓库。
 - **reclassify_api.py** — 一次性脚本：把历史落在「未分类/」的桶重新 `analyze()` 打标并搬到正确 domain 目录，只改 frontmatter 与文件位置。
 - **errors.py** — OB 统一错误码（如 OB-W005 embedding 模型漂移、OB-Startup 系列），供各模块抛结构化异常。
 
@@ -305,6 +305,8 @@ feel 桶自身：
 4. **浮现模式**（无 `query`；`breath()` 固定走这里）：pinned/显式 permanent 桶展示为「核心准则」+ 未解决桶按衰减分排序，**冷启动**（`activation_count==0 && importance>=8`）的桶最多 2 个插到最前；后续排序**有两条互斥路径**：当 `surfacing.sampling.enabled=true` 时走加权无放回采样（`top_k` / `sample_k` / `temperature` 控制；详见 §7.1），否则走原 Top-1 固定 + Top-2~20 随机洗牌；**再按 `surfacing.recent_slots`（默认 3）给近 7 天创建的桶补足预留位置**（3.6.0，见下）；按 `max_results` 硬截断。**排除 anchor 与 protected 桶**：anchor 是坐标系；protected 只防衰减，不进入核心准则、未解决、久未浮现或偶遇池。浮现**不调用** `touch()`。每条返回正文后附一行紧凑 `👣 Footprint`，只表达创建、补充、淡去、归档、恢复等有意义的变迁，不展示 touch/索引噪声。**末尾追加 `=== 久未浮现 ===` 段**：从久未激活的高重要度桶里随机抽 1～2 条，模拟「突然想起来」；3.6.0 起 **24 小时内新建的桶不进这个池**——`activation_count==0` 既可能是「很久没被想起」也可能是「还没来得及被想起」，判据本身分不出来，得靠年龄。3.6.0 起本模式也接 `date_from`/`date_to`（核心准则不受时间过滤影响：它们是准则，不是那段时间里发生的事）。
 5. **检索模式**（有 `query`；`breath_search()` 固定走这里）：每个 query 只生成一次查询向量，与 rapidfuzz/BM25 多维评分共同进入 `BucketManager.search()` → 过滤 `feel/plan/letter`，**pinned/permanent/protected 仍可被显式检索命中**：pinned/permanent 加 `📌 [核心准则]`，protected 加 `🛡️ [受保护记忆]` → 纯语义候选相似度 `>=0.65` 标 `[语义关联]`，且不能绕过 domain/tags/type 过滤 → **命中不 `touch()`**（3.6.0：检索与强化解耦，见 §2.1 数据流约束）。查询也会检索 archive；归档命中返回保留的 Markdown 原文与 Footprint，明确邀请模型判断是否值得再次回忆，并显示 `trace(bucket_id="...", restore=True)`。查询只发现、不自动恢复，也不 touch 归档桶。结果不足时保留设计上的自由联想，但 protected 不进入这一非命中随机通道。embedding 不可用时明确提示后继续关键词/BM25；桶一旦命中，返回层直接使用当前存储的完整 `content`，不调用 dehydrate、不剥除 wikilink、不截断或改写。**不过滤 anchor**（设计：主动检索时希望能找到坐标系桶）。catalog 同样保留 protected 并使用相同的受保护标记。
 
+MCP `breath` 的浮现正文（含 `domain` / `max_results` 形式）默认在最终返回末尾追加一行本对话复用提示，位于正文预算处理和通知之后，不挤占正文预算；`breath_search`、`breath_advanced`、`/breath-hook` 及其他 HTTP API 不追加。空结果、错误或鉴权拒绝不追加；`surfacing.reuse_hint: false` 保持旧输出逐字一致，可从 Dashboard 配置区热更新。
+
 #### 调用意图 `mode`（3.6.4）
 
 `breath_search` / `breath_advanced` 的 `mode` 声明**这次检索是谁发起的**，默认 `"manual"`（行为与 3.6.4 之前逐字一致）。
@@ -337,7 +339,7 @@ feel 桶自身：
 
 `omitted_by_policy` 是被 `dont_surface`/`digested` 挡掉的条数——给它是为了让「过滤有没有真的生效」可观测：静默为 0 和静默漏出来，在调用方眼里长得一样。
 
-> **为什么不用 `structuredContent`**：`-> str` 的工具今天已经有 `structuredContent`，但 FastMCP 把原始类型包成 `{"result": "<同一段渲染文本>"}`，没有信息量。要放进 `bucket_ids` 必须改成返回 `CallToolResult`（`content` 可保持逐字不变），代价是 `outputSchema` 从 `{"result": string}` 变成 `None`。3.6.4 选择不动返回类型，把契约放在文本里的独立块中。
+> **为什么不用 `structuredContent`**：`-> str` 的工具今天已经有 `structuredContent`，但 FastMCP 把原始类型包成 `{"result": "<同一段渲染文本>"}`，没有信息量。要放进 `bucket_ids` 必须改成返回 `CallToolResult`（`content` 可保持逐字不变），代价是 `outputSchema` 从 `{"result": string}` 变成 `None`。3.6.4 选择不动返回类型，把契约放在文本里的独立块中。testing 起可用 `config.mcp.compact_tool_result: true` 去掉这份 `{"result": ...}` 副本（所有工具只回 `content`、不声明 `outputSchema`；默认关，行为不变）。
 
 #### 检索的门：召回与排序目前没有分开（已知设计债）
 
@@ -379,7 +381,7 @@ if text_match or semantic_match: 入选
 
 `FootprintSnapshot` 从兼容路径 `_ledger/events.jsonl` 读取 append-only 事件镜像并压缩展示；Markdown 正文仍是当前运行时的内容真源，Footprint 不复制正文，也不把 Ledger 提升为新的真源。旧存储名 `LedgerMirror` 保留用于兼容，面向模型的产品概念统一称为 Footprint。
 
-恢复是对归档状态的显式逆操作：`trace(bucket_id="...", restore=True)` 必须单独调用。`BucketManager.restore_archived()` 根据创建足迹恢复原 bucket type，清除 tombstone/deleted_at 等归档标记，把 Markdown 移回对应活跃目录，重建正文与 meaning 派生索引，并追加 `TraceRestored`。归档期间会保留历史 pinned 标记，但恢复提交会原子清除它，避免记忆静默重新占用 pinned 配额；importance 本身不设硬配额，恢复后原样保留。历史档案若异常同时带有 protected 与 anchor，普通恢复会拒绝；调用 `trace(bucket_id="...", restore=True, protected=0, importance=1..10)` 可在同一事务中保留 anchor、解除保护并恢复。普通查询、无参 breath 和 Footprint 展示均没有恢复权限。
+恢复是对归档状态的显式逆操作：`trace(bucket_id="...", restore=True)` 可同时显式传 `resolved` 和/或 `importance`，与恢复原子生效；其他参数仍受恢复调用的互斥限制。`BucketManager.restore_archived()` 根据创建足迹恢复原 bucket type，清除 tombstone/deleted_at 等归档标记，把 Markdown 移回对应活跃目录，重建正文与 meaning 派生索引，并追加 `TraceRestored`。归档期间会保留历史 pinned 标记，但恢复提交会原子清除它，避免记忆静默重新占用 pinned 配额；importance 本身不设硬配额，未显式指定时恢复后原样保留（protected 仍锁定为 10）。恢复还会在同一次原子提交里把 `last_active` 刷新为恢复时刻，避免低分桶在下一轮衰减中立即再次归档；但未显式指定的 `resolved` 以及 `digested` 原样保留（包括衰减在归档 importance≤4 的久未激活桶前同一轮自动写入的 `resolved=True`），因此已结案（或已结案且已消化）、importance 偏低的桶即使刚恢复，分数仍可能低于归档阈值，下一轮衰减仍可能再次归档。恢复后的得分若仍低于当前归档阈值，返回结果会提示同时传 `resolved=0` 或提高 `importance`，也可恢复后用 `protected=1` 保护。历史档案若异常同时带有 protected 与 anchor，普通恢复会拒绝；调用 `trace(bucket_id="...", restore=True, protected=0, importance=1..10)` 可在同一事务中保留 anchor、解除保护并恢复。普通查询、无参 breath 和 Footprint 展示均没有恢复权限。
 
 ### 3.2 `hold` — 存储单条记忆
 
@@ -522,6 +524,7 @@ if text_match or semantic_match: 入选
 截断正文；用户可手动传更大的 `window_hours`，但软上限 40 仍生效；plan 历史不参与 token
 预算全量返回，feel 历史走 token 预算折叠。展示正文只做双链正则清理（不改磁盘原文），
 每条渲染出的桶下面附一行简洁 Footprint。
+MCP `dream` 非空结果默认在最终末尾追加一行本对话无需重复调用的说明，不占上述正文预算；同样由 `surfacing.reuse_hint` 控制，空结果和错误不追加。
 
 ### 3.7 `plan` — 登记待办
 
@@ -678,7 +681,7 @@ delete_id="", max_results=12)`，实现位于 `src/tools/them/core.py:15` 与 `o
 
 **读回是一条 JSON**（`_render`），每个人带 `known_via`（`met_myself` / `heard_from_user`）
 与 `notes`，外加 `attribution_note` / `known_via_note`。用 JSON 而不是散文，是因为这些话说的
-全是**别人**：混在自然语言里返回，容易幻觉的模型会把「Zoey 说话很直接」重述成用户的属性。
+全是**别人**：混在自然语言里返回，容易幻觉的模型会把「Quinn 说话很直接」重述成用户的属性。
 
 **只记这个人本身，不描述任何关系**（`safety.describes_relationship`）。主判据是**人称**
 （`safety.py:58`）：一句只讲这个人的话不需要提到「我」，一旦出现第一人称，主语就不再只是他了。
@@ -781,8 +784,8 @@ delete_id="", max_results=12)`，实现位于 `src/tools/them/core.py:15` 与 `o
 
 ### 4.2 Dashboard 认证
 
-- 密码存储：SHA-256 + 16 字节随机 salt，文件 `{buckets_dir}/.dashboard_auth.json`，格式 `{"password_hash": "salt:hash"}`
-- 环境变量 `OMBRE_DASHBOARD_PASSWORD` 优先于文件密码；设置后修改密码功能在 UI 中禁用
+- 密码存储：PBKDF2-HMAC-SHA256 + 16 字节随机 salt，文件 `{buckets_dir}/.dashboard_auth.json`，格式 `{"password_hash": "pbkdf2_sha256$迭代数$salt$hash"}`；旧的 `salt:sha256` 格式仍能校验，登录成功后静默升级
+- 环境变量 `OMBRE_DASHBOARD_PASSWORD` 优先于文件密码；设置后修改密码功能在 UI 中禁用。同一文件的 `environment_password_fingerprint` 记环境变量口令的 PBKDF2 指纹（不是环境变量口令时为 `null`），HTTP 进程启动时据此发现口令换没换，换了就撤销全部会话、MCP 授权和 config.yaml 里的静态 MCP Token（4.1.4，`web/auth.reconcile_environment_password_at_startup`）
 - Session：内存字典（服务重启失效），cookie `ombre_session`（HttpOnly, SameSite=Lax, 7 天）
 - 密码长度 ≥ 6 位
 
@@ -1429,7 +1432,8 @@ normalized = total / w_sum × 100   # 归一化到 0~100
 | `dehydration.model` | `deepseek-chat` | LLM 模型名 |
 | `dehydration.base_url` | `https://api.deepseek.com/v1` | OpenAI 兼容 endpoint |
 | `dehydration.api_key` | `""` | 推荐用环境变量传入，不要写文件 |
-| `dehydration.max_tokens` | `1024` | 单次生成上限 |
+| `dehydration.max_tokens` | `1024` | 未指定专用预算时的单次生成上限 |
+| `dehydration.import_max_tokens` | `8192` | 批量历史导入提取的独立输出预算；默认 8192，可按模型能力调整。最大值 9007199254740991 仅用于保证 Dashboard/JSON 整数无损往返，不是模型预算的业务上限 |
 | `dehydration.temperature` | `0.1` | 采样温度 |
 | `embedding.enabled` | `true` | 启用向量检索 |
 | `embedding.backend` | `api` | 只支持 `api`（OpenAI 兼容端点）；本地离线向量化不是另一个后端，而是把 `base_url` 指向 OB 托管的 Ollama 边车 |
@@ -1456,8 +1460,11 @@ normalized = total / w_sum × 100   # 归一化到 0~100
 | `limits.max_mcp_request_bytes` | `4194304` | `/mcp` 请求体上限；0 禁用 |
 | `limits.max_management_request_bytes` | `4194304` | Dashboard/OAuth 普通写请求上限；导入上传使用独立上限；0 禁用 |
 | `bucket_type_defaults.{type}.{field}` | （空） | iter 1.9：按桶类型覆盖 importance/valence/arousal 默认值。例：`bucket_type_defaults.feel.importance: 5`。`bucket_manager.create()` 在不传入该字段时查此表 |
+| `surfacing.reuse_hint` | `true` | MCP breath 浮现 / dream 非空结果末尾的本对话复用提示；false 保持旧输出，支持 Dashboard 热更新 |
 | `surfacing.breath_max_tokens` | `20000` | 覆盖 `breath` 默认 max_tokens；必须先装得下 `limits.max_pinned` 条核心准则，余下才给普通浮现 |
 | `surfacing.breath_max_results` | `20` | 覆盖 `breath` 默认 max_results |
+| `surfacing.you_max_results` | `6` | You 读回最多返回几条认识（1～50）；模型传的 max_results 只能更少 |
+| `surfacing.you_max_tokens` | `0` | You 读回的 token 预算，0 = 不限（0～40000）；设了时放不下的那条跳过、后面放得下的照常返回 |
 | `surfacing.feel_max_tokens` | `15000` | **dream** feel 历史段的 token 预算，超出折叠为 60 字摘要。3.0.0 起不再作用于 feel 通道——`feel(query=...)` 用自己的 `max_tokens`（默认 10000），且放不下时整条省略、不折叠 |
 | `timezone` | `Asia/Shanghai` | 3.0.0：用户只给日期、不写时区时按它理解（Letter 定时锁 `unlock_date` 等）。IANA 时区名；名字非法或缺 tzdata 时回退固定 `+08:00`，但 Dashboard 保存会当场校验拒绝。Dashboard「设置」可改，热更新生效 |
 | `ai_name` | （空） | 3.0.0：AI 一方的显示名。优先级高于环境变量 `AI_NAME`；随 vault 持久化，容器重建不丢。留空=未配置，回退环境变量再回退 `"AI"` |

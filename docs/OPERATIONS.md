@@ -1,5 +1,63 @@
 # Ombre Brain 可靠性与恢复手册
 
+## 来源识别（4.1.4）
+
+登录、OAuth 授权、密保恢复、OAuth 动态注册、autorecall 和 hooks 都按“来源”分别限流。4.1.4 改了可信反代后面的来源取法，不新增环境变量。
+
+- 只有直接连接 OB 的一方在 `OMBRE_TRUSTED_PROXY_CIDRS` 里时，才读 `X-Forwarded-For`；这道门不变。默认只信回环，内置 Cloudflare Tunnel 就从回环连进来。
+- 过去取 `X-Forwarded-For` 的第一段。nginx 的 `$proxy_add_x_forwarded_for` 是“追加”：客户端自己带来的值留在第一段，每次换一个假地址就永远不被锁，只剩全局每分钟 60 次兜底。按 Cloudflare 文档，请求已带 `X-Forwarded-For` 时 Cloudflare 也是追加，所以内置 Tunnel 下同样能这样绕过（按文档推断，未在真实 Cloudflare 边缘实测）。
+- 现在从最右一段往左走，跳过可信网段里的地址，第一个不可信的地址就是客户端。多条 `X-Forwarded-For` 头按收到顺序合并；`203.0.113.7:51234`、`[2001:db8::1]:443` 这类带端口的写法也认。遇到认不出的值（`unknown`、空段、带引号的值等）就停，不再往左看，改用已经跨过的可信地址或直接连接方。最多看最右 32 段。
+- 照 README 用 `proxy_set_header X-Forwarded-For $remote_addr;` 覆盖的部署，取到的地址和以前一样。
+- 直接连接方是 IPv4 映射的 IPv6 地址（如 `::ffff:127.0.0.1`）时，现在按对应的 IPv4 比对可信网段，和链里的地址同一口径。同一个判断也决定是否采信这个连接带来的 `X-Forwarded-Proto` / `X-Forwarded-Host`（Origin 校验、会话 cookie 的 Secure 标记、OAuth 元数据里的地址），所以这种对端现在在各处都和 `127.0.0.1` 一样对待。OB 自带的 uvicorn 监听 `::` 时只收 IPv6 连接，这种对端只会出现在自行改成双栈监听之类的环境里。
+- `X-Forwarded-Proto` / `X-Forwarded-Host` 仍取第一段：多层代理追加时最左边才是客户端看到的协议和主机，伪造它们只影响同一个请求自己的回应。前提是这些回应不进共享缓存，不要让 CDN 对 `/.well-known/*` 和 `/oauth/*` 开“缓存一切”。
+
+**会追加的上游不在可信列表里：升级后按上游节点共用一把锁。** 形状是“会追加 `X-Forwarded-For` 的上游（CDN、云负载均衡、公司代理）→ 追加写法的 nginx/Caddy/Traefik → OB”，且上游的网段不在 `OMBRE_TRUSTED_PROXY_CIDRS` 里。旧版在这种形状下取到的是客户端能随意伪造的值；新版取到的是上游节点地址，走同一个节点的人共用一把锁，同地区有人连错 5 次，你也会被锁 60 秒起、最长 1 小时；hooks 和 autorecall 的每来源额度也按节点共用。这是可用性下降，不是安全下降。日志 `[auth] login rate-limit: client <来源> locked` 里看到的是上游节点地址，就是踩到了这一条。按推荐顺序任选一种处理：
+
+1. 改走内置 Cloudflare Tunnel，源站端口不对公网开放。上游就是本机回环，默认可信，不用改配置。
+2. 先让源站只接受你自己账号的回源（例如 Cloudflare Authenticated Origin Pulls，或防火墙只放行带回源证书的连接），再把 CDN 公布的回源网段加入 `OMBRE_TRUSTED_PROXY_CIDRS`。
+3. 同样先满足第 2 条的前提，再在 nginx 配 `real_ip`（`set_real_ip_from` 填 CDN 回源网段，`real_ip_header` 用 CDN 给的访客地址头，或 `X-Forwarded-For` 加 `real_ip_recursive on`），然后 `proxy_set_header X-Forwarded-For $remote_addr;`。
+
+不满足第 2 条的前提，信 CDN 的公共回源网段（不管是写进 `OMBRE_TRUSTED_PROXY_CIDRS`，还是写进 nginx `set_real_ip_from`）就等于信这家 CDN 的所有租户：别人可以用自己的账号（例如 Cloudflare Worker）把请求打到你的源站 IP，转发头由他随便填。把一个网段加入可信列表后，从这个网段直接连来的请求带的 `X-Forwarded-Proto` / `X-Forwarded-Host` 也会被采信。
+
+改了也解决不了的情况：
+
+- 反代必须写 `X-Forwarded-For`，覆盖或追加都行。nginx 只写 `proxy_pass` 时会把客户端带的头原样转给 OB，任何取法都能被伪造。
+- 可信网段里不能有客户端。例如把 VPN 客户端网段写进去，那个网段里的人就能伪造左边的值；`0.0.0.0/0` 和客户端 IP 一律不要写。
+- 本机 TCP 级转发（`ssh -R`、frp 或 cpolar 的 tcp 模式、socat、部分 rootless 容器的端口转发）从回环连进来，默认可信，却不写 `X-Forwarded-For`，客户端带的头会原样到达 OB，新旧版本都能每次换一个地址。裸机或源码部署可以设 `OMBRE_TRUSTED_PROXY_CIDRS=`（空串）不信任任何代理，代价是内置 Tunnel 也不再被信任：所有经隧道进来的请求共用一个来源；隧道带来的 `X-Forwarded-Proto` / `X-Forwarded-Host` 也不再采信，Dashboard 会话 cookie 因此不带 Secure 标记，没填“公网连接地址”时 OAuth 元数据还会退回 `http://` 内部地址，claude.ai 之类的客户端会拒绝连接。用内置 Tunnel 又要这样设的，先填好“公网连接地址”。官方 Compose 模板里空串会被换回默认值，容器部署只能改成只写真实反代的网段，或者不用这类转发。
+- IPv6 按 /64 分组，手里有更大前缀（例如 /48）的人仍能不断换来源，只剩全局每分钟 60 次兜底。
+- 上游被设置成不转发访客地址（例如 Cloudflare 的“Remove visitor IP headers”）时，所有人共用一个来源。
+- 本机进程直接连 OB 时，连接方是回环、默认可信，仍可以自报地址，和以前一样。
+
+## 环境变量口令轮换（4.1.4）
+
+口令放在 `OMBRE_DASHBOARD_PASSWORD` 时，Dashboard 的改密入口会让你直接改环境变量；但过去改完重启，已签发的 Dashboard 会话、MCP 访问令牌和刷新令牌（刷新令牌一年有效）照样能用，刷新令牌还能接着换新令牌，只能手动删文件。4.1.4 起改完重启会自动撤销，不新增环境变量。
+
+- **先升级重启一次，再改口令重启。** 升级后第一次启动只记录、不撤销：之前没有记录，无从判断口令换没换，也不能让升级把所有人踢下线。如果已经在升级的同一次重启里换了口令，日志里会有一条带个数的 WARNING，请按下面的手动步骤撤销。
+- 手动撤销：停掉服务，删除数据目录里的 `.dashboard_sessions.json` 和 `.dashboard_mcp_tokens.json`，再启动。Docker 的数据目录是容器内 `/app/buckets`，也就是你挂载的那个卷。
+- 怎么判断：`.dashboard_auth.json` 里的 `environment_password_fingerprint` 记着上次生效的环境变量口令的加盐 PBKDF2 指纹（和文件口令 `password_hash` 同一种算法，不存明文，也不存快哈希）；上次生效的不是环境变量口令时记 `null`。HTTP 进程开始接请求前比一次：环境变量口令换了值，或者在环境变量口令和文件口令（含还没设密）之间切换，就先撤销全部 Dashboard 会话、MCP 访问令牌、刷新令牌和待兑换的授权码，再记下新指纹。口令没变就什么都不做；热更新重启也会比一次。stdio 进程不判断。
+- 撤销后要重新登录 Dashboard；MCP 客户端（例如 claude.ai 的连接器）手里的令牌失效，需要重新授权。OAuth 客户端注册不撤销，撤销前还会把内存里的注册落盘一次，老版本留下的、靠刷新令牌推断为“已授权”的注册不会因此降成待激活。
+- `config.yaml` 里的静态 MCP Token（`mcp_token`，Dashboard 设置页“重新生成”写的就是它）一并作废：拿着旧口令登录过的人可以事先生成一把，再把鉴权模式存成 Token 或共存模式，等你换口令重启时一起生效。还要用 Token / 共存模式的话，登录 Dashboard 到设置页重新生成，再更新 MCP 客户端。纯 Token 模式下，撤销的那次启动里重新生成之前 `/mcp` 一律拒绝；没重新生成就又重启的，会按原有的兜底退回 OAuth 模式（启动时在 stderr / 容器日志里打一句提示，不带时间和级别，不进 `server.log`，Dashboard 日志页看不到），`/mcp` 改走 OAuth 授权，到设置页重新生成静态 Token 后再重启一次才回到 Token 模式。作废时会重写 `config.yaml`（和在 Dashboard 保存设置一样，手写的注释不保留）；`config.yaml` 里没有这把 Token 时不碰它。
+- 不撤环境变量 `OMBRE_MCP_TOKEN`（你在环境变量里自己管的钥匙，Dashboard 改不了它）、密保问答和登录限流；设了 `OMBRE_MCP_TOKEN` 时日志会提醒，怀疑它和口令一起泄露请一并更换。别人用旧口令登录期间改过的其他设置（鉴权模式、GitHub 备份目标、Webhook 等）也不会被撤回，怀疑口令泄露时请到设置页逐项核对。
+- 有意在环境变量口令和文件口令之间切换，也会撤销一次，需要重新登录。
+- 没设 `OMBRE_DASHBOARD_PASSWORD` 的部署也会走一遍：升级后第一次启动在 `.dashboard_auth.json` 写入 `environment_password_fingerprint: null`（还没设密的全新安装会因此新建这个文件，仍会要求设密），之后不再改写；每次 HTTP 启动还会试绑一次监听端口再立刻放开。
+- 监听端口还被旧进程占着（例如裸机上旧进程没退就又启动了一个）时，本次跳过核对并打 ERROR，旧进程退出后再启动即可完成。否则旧进程之后写令牌或会话文件时，会把撤掉的授权整份写回去。这个探测只看得见同一个网络命名空间里的同一个监听地址：Docker / K8s 的新容器有自己的网络，看不见旧容器；同时改了 `OMBRE_PORT` 或 `OMBRE_BIND_HOST` 时也看不见旧进程。换口令前请确认旧容器或旧进程已经停掉（`docker compose up` 重建容器时默认先停旧的）。
+- 撤销写盘失败（包括 `config.yaml` 写不进去）时打 ERROR：本进程内存里的旧授权照样清掉、不再认，但不记新指纹，下次启动再撤一次。新指纹写不进去时也是下次启动再撤，直到 `.dashboard_auth.json` 可写。升级后第一次记录就写不进去时，每次启动都按“第一次”只记录、不撤销，ERROR 会一直提示，修好之前换口令不会自动撤销。
+- `.dashboard_auth.json` 读不了（例如 JSON 被改坏）时打 ERROR。设了 `OMBRE_DASHBOARD_PASSWORD` 的，无从判断口令换没换，按换过处理、撤销全部授权：环境变量口令模式下登录不读这个文件，不这样做就只剩一行日志，换口令会悄悄不生效；修好或移走这个文件之前，每次启动都会撤一次。没设的，本次跳过核对（登录本身就要读这个文件，问题会直接暴露）。删掉或移走这个文件会连指纹一起删掉，下一次启动按“第一次”只记录、不撤销。
+- 同一个数据目录被两个口令不同的 Web 进程轮流使用（不支持的部署）时，每次启动都会撤销一次。
+- 指纹和文件口令的 `password_hash` 一样，拿到它可以离线爆破口令。迁移 ZIP 和 GitHub 同步都不带它；但如果把整个数据目录同步到 Obsidian、iCloud 之类，它会跟着走（同一目录里的令牌文件本来就更敏感）。
+
+## 密保与安装下载防护（4.1.3）
+
+4.1.3 收紧现有入口，不迁移恢复码、不改变 MCP 权限。
+
+- 设置或修改密保必须随请求提供当前密码，验证结果绑定凭据版本，保存前拒绝过期验证；首次设密页面也提交刚设置的密码。
+- 恢复请求使用独立 SQLite 事务计数：同一来源每 15 分钟最多 5 次，全部来源合计最多 20 次。先持久预占额度再验证答案，失败、断开和重启均不退还额度；来源沿用可信代理规则。恢复限额不消费登录额度，密码计算仍共用并发上限。
+- 限流保存在 `<buckets_dir>/.recovery_limits.sqlite3`，不存答案或密码，只保存来源摘要和请求时间；存储失败返回 503，不绕过限流。滚动窗口到期自动释放，不永久封 IP。
+- Ollama 安装包只允许 HTTPS；每次 HTTP 重定向发出请求前检查新地址，继续执行现有域名策略、跳转次数限制和固定 SHA-256 校验。显式允许自定义镜像仍只放宽主机，不放宽 HTTPS。
+- 验收覆盖：缺失/错误/正确密码、并发凭据变化、恢复限额与正常登录隔离、重启和多进程共享限额、存储失败、合法及恶意跳转、HTTPS 降级。使用隔离测试库，不安装真实程序。
+
+兼容影响：旧页面提交密保会被拒绝，应刷新 Dashboard；HTTP 镜像需要改成 HTTPS。一次性恢复码替代密保另行设计，当前密保答案仍是恢复凭据。
+
 ## 安全部署向导
 
 首次登录后打开 `/onboarding`，只选择部署意图：
@@ -133,9 +191,11 @@ location / {
 
 `$http_host` 会保留非默认公网端口；不要用上游地址覆盖 Host，也不要只发送
 RFC 7239 `Forwarded` 而省略上述 `X-Forwarded-*`。如果 nginx 前面还有 CDN，
-先正确配置 nginx `real_ip`，再使用清洗后的 `$remote_addr`。
+先正确配置 nginx `real_ip`，再使用清洗后的 `$remote_addr`；信 CDN 网段之前先看
+上文「来源识别（4.1.4）」的前提。4.1.4 起改用 `$proxy_add_x_forwarded_for`
+追加也不会再被伪造地址绕过锁定，但 `$remote_addr` 仍是最省事的写法。
 
-v2.7.1+ 只采信来自 `OMBRE_TRUSTED_PROXY_CIDRS` 的转发头。这里应填写
+v2.7.1+ 只采信来自 `OMBRE_TRUSTED_PROXY_CIDRS` 的转发头。这里至少要填写
 **直接连接 OB 的最后一跳 nginx/代理地址或网段**，不是浏览器公网 IP、域名或
 `0.0.0.0/0`。Docker 中该 peer 常是精确的 `172.x` 网桥网段；修改
 `deploy/.env` 后要用 `docker compose ... up -d --force-recreate`，仅重启旧容器
@@ -158,8 +218,9 @@ docker compose -f deploy/docker-compose.yml up -d --build --force-recreate
 ## 访问控制
 
 - Dashboard 会话默认 30 天过期，可通过 `OMBRE_DASHBOARD_SESSION_DAYS` 调整为 1-365 天。认证文件与 token 文件使用原子写入，并在支持的系统上限制为仅文件所有者可读写。
+- 改 `OMBRE_DASHBOARD_PASSWORD` 的值再重启，会撤销旧的 Dashboard 会话、MCP 授权和 `config.yaml` 里的静态 MCP Token（4.1.4 起，升级后第一次启动除外，见「环境变量口令轮换（4.1.4）」）。
 - 网络 MCP 免鉴权只允许已确认的本机回环边界。启动门禁、Dashboard 配置、部署向导与内置 Tunnel 共用同一规则；`OMBRE_ALLOW_INSECURE_MCP=true` 是不在 Dashboard 暴露的高风险逃生阀，只接受精确的 `true`。
-- 登录和 OAuth 授权共用失败限流。`X-Forwarded-For` / `X-Forwarded-Proto` / `X-Forwarded-Host` 只在请求确实来自可信反代时采用；内置 Tunnel 使用回环地址，外置 nginx/Caddy/容器反代应通过 `OMBRE_TRUSTED_PROXY_CIDRS` 添加直接连接 OB 的最后一跳代理 CIDR，不能使用 `0.0.0.0/0`。三个官方 Compose 模板都会把该变量从 `.env` 传入容器。
+- 登录和 OAuth 授权共用失败限流。`X-Forwarded-For` / `X-Forwarded-Proto` / `X-Forwarded-Host` 只在请求确实来自可信反代时采用；其中 `X-Forwarded-For` 从右往左跳过可信网段，取第一个不可信地址（4.1.4 起，见「来源识别（4.1.4）」）。内置 Tunnel 使用回环地址，外置 nginx/Caddy/容器反代应通过 `OMBRE_TRUSTED_PROXY_CIDRS` 添加直接连接 OB 的最后一跳代理 CIDR，不能使用 `0.0.0.0/0`。三个官方 Compose 模板都会把该变量从 `.env` 传入容器。
 - 内置 JSON OAuth 状态按单进程部署设计。官方 Docker/Render 启动方式使用单 worker；自行部署时不要启动多个 Web worker 或多个共享同一数据卷的副本，否则授权状态不具备跨进程事务保证。
 - `limits.max_management_request_bytes` 限制普通 Dashboard/OAuth 写请求；导入文本和迁移 ZIP 仍使用各自更大的流式上限。
 - `/api/update-info` 包含数据目录和容器信息，因此需要 Dashboard 登录；公开健康检查仅使用 `/health` 和 `/api/version`。
@@ -226,8 +287,11 @@ embedding:
   retry_base_seconds: 5
   retry_max_seconds: 300
   circuit_failure_threshold: 3
-  circuit_base_seconds: 30
-  circuit_max_seconds: 600
+  circuit_base_seconds: 300
+  circuit_max_seconds: 3600
+  abandon_after_failures: 10
 ```
+
+`abandon_after_failures` 默认 `10`，设为 `0` 可恢复永不放弃。设为正整数 N 后，某一条向量只有在「上次失败之后别的向量成功过、这一条仍失败」攒够 N 次时，才会被标成已放弃：不再后台重试，也不计入待处理数，Markdown 原文不受影响；Dashboard、错误面板和 `pulse` 会单独显示已放弃的条数。供应商整体故障（例如余额耗尽）期间没有成功的向量，不会累计罚点；整轮失败按 5、10、20、40、60 分钟退避，之后保持 60 分钟并继续自动重试，任何成功会重置退避。新入队内容可立即探测供应商，避免被单条毒数据阻塞。修改这条记忆的内容、点击「补齐缺失向量」或更换向量引擎，都会让已放弃的向量重新尝试。
 
 轮询设为 `0` 表示每次活跃桶列表读取都检查文件状态。生产环境一般保留 `1.0`，避免高频目录扫描。

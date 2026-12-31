@@ -16,7 +16,9 @@ web/_shared.py — Dashboard/HTTP 层的共享依赖与鉴权工具
   默认 30 天有效且可配置；_load_sessions 原地改 _sessions（不重绑），
   这样 server.py / 其它模块 `from ._shared import _sessions` 始终指向同一对象。
 - 密码：PBKDF2-HMAC-SHA256 存 <buckets_dir>/.dashboard_auth.json；支持环境变量
-  OMBRE_DASHBOARD_PASSWORD 覆盖；安全问题用于忘密码急救。
+  OMBRE_DASHBOARD_PASSWORD 覆盖；安全问题用于忘密码急救。环境变量口令另在同一文件
+  记一个加盐 PBKDF2 指纹（environment_password_fingerprint），只用于启动时发现口令
+  换没换（见 web/auth.reconcile_environment_password_at_startup）。
 
 不做什么：
 - 不定义任何路由（路由在 web/<模块>.py 里，用 register(mcp) 注册）。
@@ -468,8 +470,8 @@ def _environment_password_proof(password: str) -> str:
 
 # --- 登录失败限流 / 指数退避锁定（防在线密码爆破）---
 # 纯内存滑窗，无外部依赖；进程重启即清零（可接受：重启本身打断了攻击者的连续尝试）。
-# 按客户端标识（X-Forwarded-For 首段，回退 request.client.host）分桶，避免一个坏客户端
-# 把所有人都锁死。成功登录立即清零。
+# 按客户端标识（见 _client_key：可信反代时取 X-Forwarded-For 从右往左第一个不可信地址，
+# 否则用 request.client.host）分桶，避免一个坏客户端把所有人都锁死。成功登录立即清零。
 _LOGIN_WINDOW_SECONDS = 900          # 15 分钟滑窗内统计失败
 _LOGIN_MAX_FAILURES = 5              # 窗口内允许的失败次数，超过即进入锁定
 _LOGIN_BASE_LOCK_SECONDS = 60        # 首次锁定时长，按超出次数指数增长
@@ -510,27 +512,150 @@ def _normalize_login_source(value: str) -> str:
     return str(address)
 
 
-def _client_key(request: Request) -> str:
-    """Return a spoof-resistant login rate-limit key.
+# X-Forwarded-For 链最多看最右边多少段。真实部署只有 1～4 跳；上限只为防止
+# 可信网段里的进程塞一条超长链。超出部分按"认不出"处理，结果仍是固定值。
+_FORWARDED_FOR_MAX_HOPS = 32
+_FORWARDED_FOR_MAX_ELEMENT_CHARS = 100
 
-    Forwarding headers are accepted only from an explicitly trusted proxy.
-    Direct clients cannot evade lockout by rotating a forged X-Forwarded-For.
-    The built-in Cloudflare child connects over loopback, which is trusted by
-    default. Additional proxy CIDRs can be listed in
-    ``OMBRE_TRUSTED_PROXY_CIDRS``.
+
+def _forwarded_for_chain(request: Request) -> str:
+    """把请求里全部 X-Forwarded-For 头按收到的顺序用逗号拼成一条链。
+
+    按 RFC 9110，多条同名头与按顺序逗号拼接的一条头等价；只读第一条会读到
+    客户端自己另起的那条。测试里常用普通 dict 当 headers，没有 getlist 时退回 get。
+    """
+    headers = getattr(request, "headers", None)
+    if headers is None:
+        return ""
+    getlist = getattr(headers, "getlist", None)
+    if callable(getlist):
+        values = list(getlist("x-forwarded-for"))
+    else:
+        value = headers.get("x-forwarded-for")
+        values = [value] if value else []
+    return ",".join(str(value) for value in values)
+
+
+def _is_port_text(text: str) -> bool:
+    return (
+        1 <= len(text) <= 5
+        and text.isascii()
+        and text.isdigit()
+        and 1 <= int(text) <= 65535
+    )
+
+
+def _parse_forwarded_for_element(
+    element: str,
+) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """解析链里的一段，认不出来就返回 None。
+
+    接受裸 IPv4、裸 IPv6（可带 %zone）、`IPv4:端口`、`[IPv6]`、`[IPv6]:端口`；
+    端口只认 1～65535 的 ASCII 数字。`unknown`、`_hidden` 这类混淆标识、
+    带引号的值、前导零 IPv4 等一律认不出。
+    """
+    text = element.strip(" \t")
+    if not text or len(text) > _FORWARDED_FOR_MAX_ELEMENT_CHARS:
+        return None
+    ipv4_only = False
+    if text.startswith("["):
+        end = text.find("]")
+        if end < 0:
+            return None
+        host, rest = text[1:end], text[end + 1 :]
+        if rest and not (rest.startswith(":") and _is_port_text(rest[1:])):
+            return None
+        if ":" not in host:
+            # 方括号只给 IPv6 用，`[203.0.113.7]` 不是合法写法。
+            return None
+    elif text.count(":") == 1:
+        host, port = text.split(":", 1)
+        if not _is_port_text(port):
+            return None
+        ipv4_only = True
+    else:
+        host = text
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    if ipv4_only and address.version != 4:
+        return None
+    return address
+
+
+def _address_in_networks(
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address,
+    networks: tuple[ipaddress._BaseNetwork, ...],
+) -> bool:
+    """IPv4 映射的 IPv6 地址（如 ::ffff:127.0.0.1）按原样和对应的 IPv4 各比一次。
+
+    自行改成双栈监听时，IPv4 回环连接会显示成映射地址；只按原样比，IPv4 写的可信
+    网段就认不出它。
+    """
+    candidates = [address]
+    mapped = getattr(address, "ipv4_mapped", None)
+    if mapped is not None:
+        candidates.append(mapped)
+    return any(
+        candidate in network
+        for candidate in candidates
+        for network in networks
+    )
+
+
+def _client_address_from_forwarded_for(
+    chain: str,
+    networks: tuple[ipaddress._BaseNetwork, ...],
+) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """从右往左走 X-Forwarded-For 链，返回第一个不在可信网段里的地址。
+
+    链里每一段都是它右边那一跳写进去的，只有可信代理写的段才可信，所以：
+    - 跳过可信网段里的地址，第一个不可信的地址就是客户端；
+    - 遇到认不出的段（包括空段）就停，不再往左看，再往左全是不可控的数据；
+    - 停下时或整条都可信时，返回已跨过的最左一个可信地址。它是可信代理写的，
+      攻击者换不出新值；一个都没跨过就返回 None，由调用方改用直接连接方。
+    """
+    pieces = chain.rsplit(",", _FORWARDED_FOR_MAX_HOPS)
+    if len(pieces) > _FORWARDED_FOR_MAX_HOPS:
+        pieces = pieces[1:]
+    crossed = None
+    for piece in reversed(pieces):
+        address = _parse_forwarded_for_element(piece)
+        if address is None:
+            break
+        if not _address_in_networks(address, networks):
+            return address
+        crossed = address
+    return crossed
+
+
+def _client_key(request: Request) -> str:
+    """返回登录、OAuth 授权等按来源限流用的标识，客户端伪造不出新值。
+
+    只有直接连接方在 OMBRE_TRUSTED_PROXY_CIDRS 里（默认只有回环；内置 Cloudflare
+    Tunnel 子进程就从回环连进来）时才读 X-Forwarded-For，并且按标准做法从右往左
+    取第一个不可信的地址，不取首段：nginx 的 `$proxy_add_x_forwarded_for` 以及
+    会追加这个头的 CDN 和代理，都会把客户端自己带来的值留在首段，取首段等于让
+    客户端每次换一个假地址躲开锁定。照文档用 `$remote_addr` 覆盖的部署结果不变。
+    取不到（没有这个头、最右一段就认不出）时用直接连接方。
     """
     client = getattr(request, "client", None)
     host = getattr(client, "host", "") if client else ""
     peer = str(host or "").strip()
-    if _is_trusted_proxy(peer):
+    networks = _trusted_proxy_networks()
+    if _is_trusted_proxy(peer, networks):
         try:
-            forwarded = (
-                request.headers.get("x-forwarded-for") or ""
-            ).split(",", 1)[0].strip()
-            if forwarded:
-                return _normalize_login_source(forwarded)
-        except (AttributeError, ValueError):
-            pass
+            address = _client_address_from_forwarded_for(
+                _forwarded_for_chain(request), networks
+            )
+        except Exception:
+            address = None
+        if address is not None:
+            try:
+                return _normalize_login_source(str(address))
+            except ValueError:
+                address = None
     try:
         return _normalize_login_source(peer)
     except ValueError:
@@ -597,16 +722,27 @@ def _trusted_proxy_networks() -> tuple[ipaddress._BaseNetwork, ...]:
     return tuple(networks)
 
 
-def _is_trusted_proxy(peer: str) -> bool:
+def _is_trusted_proxy(
+    peer: str,
+    networks: tuple[ipaddress._BaseNetwork, ...] | None = None,
+) -> bool:
     try:
         address = ipaddress.ip_address(peer)
     except ValueError:
         return False
-    return any(address in network for network in _trusted_proxy_networks())
+    if networks is None:
+        networks = _trusted_proxy_networks()
+    return _address_in_networks(address, networks)
 
 
 def _trusted_forwarded_value(request: Request, header: str) -> str:
-    """Read one forwarded header only when the immediate peer is trusted."""
+    """Read one forwarded header only when the immediate peer is trusted.
+
+    给 X-Forwarded-Proto / X-Forwarded-Host 用，故意取首段，和 _client_key 的
+    从右往左相反：多层代理追加时最左边才是客户端看到的协议和主机（例如
+    CDN 走 https、nginx 走 http 会追加成 `https, http`）。伪造这两个值只影响同一个
+    请求自己的回应，不像来源标识那样能跨请求躲开锁定；前提是这些回应不进共享缓存。
+    """
     client = getattr(request, "client", None)
     peer = str(getattr(client, "host", "") or "") if client else ""
     if not _is_trusted_proxy(peer):
@@ -780,6 +916,16 @@ def _revoke_all_sessions() -> None:
         _sessions.clear()
 
 
+def _discard_sessions_in_memory() -> None:
+    """只清本进程内存里的会话，不写盘。
+
+    给启动时的口令核对在撤销写盘失败时兜底：本进程从此不再认旧会话；之后任何一次
+    成功写会话文件，写下去的都是不含旧会话的内存状态。
+    """
+    with _session_state_lock:
+        _sessions.clear()
+
+
 def _read_auth_data_locked(*, strict: bool = False) -> dict:
     try:
         auth_file = _get_auth_file()
@@ -849,6 +995,83 @@ def _needs_rehash(stored: str) -> bool:
         return int(stored.split("$", 3)[1]) < _PBKDF2_ITERATIONS
     except (ValueError, IndexError):
         return True
+
+
+# --- 环境变量口令指纹 ---
+# 环境变量口令改了再重启，旧的 Dashboard 会话和 MCP 授权不会自己失效（会话、令牌校验都
+# 不看口令）。所以在 .dashboard_auth.json 里记一个加盐 PBKDF2 指纹，启动时比一次：
+# - 没有这个键：从没记过（刚升级上来）；
+# - 字符串：上次生效的是环境变量口令，值是它的指纹；
+# - null：上次生效的不是环境变量口令（文件口令或还没设密）。
+# 只认 pbkdf2_sha256 格式；迭代数设上限，防止手改出一个巨大的数把启动卡死。
+_ENV_PASSWORD_FINGERPRINT_KEY = "environment_password_fingerprint"
+_ENV_PASSWORD_FINGERPRINT_MAX_ITERATIONS = _PBKDF2_ITERATIONS * 10
+_ENV_PASSWORD_FINGERPRINT_MISSING = object()
+
+
+def _environment_password_bytes(password: str) -> bytes:
+    # os.environ 用 surrogateescape 解码，非 UTF-8 的口令按原字节还原，不能抛异常。
+    return password.encode("utf-8", "surrogateescape")
+
+
+def _derive_environment_password_fingerprint(password: str) -> str:
+    """给环境变量口令算加盐 PBKDF2 指纹，格式与 _hash_secret 相同。"""
+    salt = secrets.token_hex(_PASSWORD_SALT_BYTES)
+    dk = hashlib.pbkdf2_hmac(
+        "sha256",
+        _environment_password_bytes(password),
+        bytes.fromhex(salt),
+        _PBKDF2_ITERATIONS,
+    )
+    return f"{_PBKDF2_ALGO}${_PBKDF2_ITERATIONS}${salt}${dk.hex()}"
+
+
+def _environment_password_fingerprint_matches(password: str, stored: object) -> bool:
+    """指纹对得上才返回 True。
+
+    旧的 `salt:sha256` 快哈希、非字符串、迭代数为 0 或离谱的值一律当作对不上，
+    不走 _verify_secret 的旧格式兼容分支。
+    """
+    if not isinstance(stored, str) or not stored.startswith(_PBKDF2_ALGO + "$"):
+        return False
+    try:
+        _algo, iterations_text, salt_hex, expected = stored.split("$", 3)
+        if not (iterations_text.isascii() and iterations_text.isdigit()):
+            return False
+        iterations = int(iterations_text)
+        if not 1 <= iterations <= _ENV_PASSWORD_FINGERPRINT_MAX_ITERATIONS:
+            return False
+        salt = bytes.fromhex(salt_hex)
+        if not salt:
+            return False
+        dk = hashlib.pbkdf2_hmac(
+            "sha256", _environment_password_bytes(password), salt, iterations
+        )
+        return hmac.compare_digest(dk.hex(), expected)
+    except (ValueError, TypeError):
+        return False
+
+
+def _read_environment_password_record_locked() -> object:
+    """读指纹记录；调用方须持 _credential_state_guard。
+
+    没有这个键返回 _ENV_PASSWORD_FINGERPRINT_MISSING；文件读不了抛 AuthPersistenceError。
+    """
+    data = _read_auth_data_locked(strict=True)
+    return data.get(_ENV_PASSWORD_FINGERPRINT_KEY, _ENV_PASSWORD_FINGERPRINT_MISSING)
+
+
+def _write_environment_password_record_locked(record: str | None) -> None:
+    """只改 .dashboard_auth.json 里的指纹这一个键，其余键原样保留；调用方须持锁。"""
+    auth_file = _get_auth_file()
+    data = _read_auth_data_locked(strict=True)
+    data[_ENV_PASSWORD_FINGERPRINT_KEY] = record
+    try:
+        _atomic_write_private_json(auth_file, data)
+    except Exception as e:
+        raise AuthPersistenceError(
+            "failed to persist environment password fingerprint"
+        ) from e
 
 
 def _credential_proof_matches_locked(
@@ -961,6 +1184,9 @@ def _save_prehashed_password(
                 data["security_question"] = existing["security_question"]
             if existing.get("security_answer_hash"):
                 data["security_answer_hash"] = existing["security_answer_hash"]
+        if _ENV_PASSWORD_FINGERPRINT_KEY in existing:
+            # 改文件口令不能把环境变量口令的指纹记录冲掉，否则下次启动会被当成刚升级。
+            data[_ENV_PASSWORD_FINGERPRINT_KEY] = existing[_ENV_PASSWORD_FINGERPRINT_KEY]
         try:
             _atomic_write_private_json(auth_file, data)
         except Exception as e:

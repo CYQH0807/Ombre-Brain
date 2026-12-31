@@ -738,12 +738,14 @@ async def check_protected_quota() -> str | None:
 
 
 def is_terminal_memory_metadata(metadata: dict | None) -> bool:
-    """Whether metadata represents an archived/deleted terminal memory."""
+    """Whether metadata represents an archived/deleted/revoked/non-reality terminal memory."""
     if not isinstance(metadata, dict):
         return False
     return bool(
         metadata.get("deleted_at")
         or parse_bool(metadata.get("tombstone"), default=False)
+        or parse_bool(metadata.get("xi_revoked"), default=False)
+        or parse_bool(metadata.get("xi_non_reality"), default=False)
         or str(metadata.get("type") or "").strip().lower() == "archived"
     )
 
@@ -818,6 +820,7 @@ async def merge_or_create(
     meaning: str = "",
     media: list | str | None = None,
     test_data: bool = False,
+    xi_metadata: dict | None = None,
 ) -> Tuple[str, bool, str]:
     """
     检查是否有相似桶可合并，有则合并，无则新建。返回 (桶ID或名称, 是否合并, embed警告信息)。
@@ -847,6 +850,7 @@ async def merge_or_create(
             source_tool=source_tool,
             grow_batch_id=grow_batch_id, meaning=meaning, media=media,
             test_data=test_data,
+            xi_metadata=xi_metadata,
             _defer_derived_index=True,
         )
 
@@ -881,6 +885,7 @@ async def _merge_or_create_inner(
     meaning: str = "",
     media: list | str | None = None,
     test_data: bool = False,
+    xi_metadata: dict | None = None,
     _defer_derived_index: bool = False,
 ) -> Tuple[str, bool, str]:
     """实际的 search→merge/create 逻辑，由 merge_or_create 在 Lock 保护下调用。"""
@@ -889,8 +894,34 @@ async def _merge_or_create_inner(
         merge_why_remembered or ""
     ).strip()[:_WHY_REMEMBERED_MAX_CHARS]
     exact_storage_match = False
+    incoming_xi_dom = (
+        str(xi_metadata.get("xi_domain_key") or "").strip()
+        if isinstance(xi_metadata, dict)
+        else ""
+    )
+    incoming_is_non_reality = (
+        parse_bool(xi_metadata.get("xi_non_reality"), default=False)
+        if isinstance(xi_metadata, dict)
+        else False
+    )
     try:
-        existing = await rt.bucket_mgr.search(content, limit=1, domain_filter=domain or None)
+        search_limit = 10 if incoming_xi_dom else 5
+        raw_existing = await rt.bucket_mgr.search(
+            content, limit=search_limit, domain_filter=domain or None
+        )
+        # Strict cross-domain isolation: never merge across different xi_domain_key values,
+        # and never merge unscoped holds into a domain-scoped bucket.
+        existing = []
+        for cand in raw_existing or []:
+            cmeta = (cand or {}).get("metadata") if isinstance(cand, dict) else None
+            cmeta = cmeta if isinstance(cmeta, dict) else {}
+            cand_dom = str(cmeta.get("xi_domain_key") or "").strip()
+            if cand_dom != incoming_xi_dom:
+                continue
+            if is_terminal_memory_metadata(cmeta):
+                continue
+            existing.append(cand)
+            break
     except Exception as e:
         rt.logger.warning(f"Search for merge failed, creating new / 合并搜索失败，新建: {e}")
         existing = []
@@ -899,12 +930,19 @@ async def _merge_or_create_inner(
     # parsed snapshot may briefly hide a bucket that is already durable on disk.
     # Before any create, let Markdown truth override search/cache results.
     exact_finder = getattr(rt.bucket_mgr, "find_exact_content", None)
-    if callable(exact_finder):
+    if callable(exact_finder) and not incoming_is_non_reality:
         try:
             # Byte-identical source text is the same write even when concurrent
-            # Flash analyses choose different domains/tags. Metadata is a
-            # derived classification and must not split one identical event.
-            exact = exact_finder(content, domain_filter=None)
+            # Flash analyses choose different domains/tags, EXCEPT across distinct
+            # xi_domain_key isolation domains.
+            try:
+                exact = exact_finder(content, domain_filter=None, xi_domain_key=incoming_xi_dom)
+            except TypeError:
+                exact = exact_finder(content, domain_filter=None)
+                if exact is not None:
+                    emeta = exact.get("metadata") if isinstance(exact.get("metadata"), dict) else {}
+                    if str(emeta.get("xi_domain_key") or "").strip() != incoming_xi_dom or is_terminal_memory_metadata(emeta):
+                        exact = None
         except Exception as exc:
             rt.logger.warning(f"Exact-content storage check failed: {exc}")
         else:
@@ -917,6 +955,7 @@ async def _merge_or_create_inner(
     merge_threshold = rt.config.get("merge_threshold") or 75
     if (
         not test_data
+        and not incoming_is_non_reality
         and existing
         and existing[0].get("score", 0) > merge_threshold
     ):
@@ -945,7 +984,9 @@ async def _merge_or_create_inner(
                         metadata.get("protected"), default=False
                     ) or is_terminal_memory_metadata(metadata) or str(
                         metadata.get("i_stage") or ""
-                    ) == "candidate":
+                    ) == "candidate" or str(
+                        metadata.get("xi_domain_key") or ""
+                    ).strip() != incoming_xi_dom:
                         # 待沉淀的 I 候选不能当合并目标：它是「我对我自己的一个判断」，
                         # 不是时间里发生的事，把一件事追加进去语义上就错了；而且沉淀
                         # 要问的是「几轮梦之后它还站得住吗」，正文被改写就没有对象了。
@@ -1055,6 +1096,53 @@ async def _merge_or_create_inner(
                         update_kwargs["meaning_append"] = meaning
                     if media:
                         update_kwargs["media_append"] = media
+                    if isinstance(xi_metadata, dict) and xi_metadata:
+                        existing_op_ids = metadata.get("xi_operation_ids") or []
+                        if isinstance(existing_op_ids, str):
+                            existing_op_ids = [existing_op_ids]
+                        new_op_ids = xi_metadata.get("xi_operation_ids") or []
+                        if isinstance(new_op_ids, str):
+                            new_op_ids = [new_op_ids]
+                        merged_op_ids = list(dict.fromkeys(
+                            [str(x) for x in existing_op_ids if str(x)]
+                            + [str(x) for x in new_op_ids if str(x)]
+                        ))
+                        if merged_op_ids:
+                            update_kwargs["xi_operation_ids"] = merged_op_ids
+                        if xi_metadata.get("xi_operation_id"):
+                            update_kwargs["xi_operation_id"] = str(xi_metadata["xi_operation_id"])
+                        existing_records = metadata.get("xi_operation_records")
+                        merged_records = dict(existing_records) if isinstance(existing_records, dict) else {}
+                        new_records = xi_metadata.get("xi_operation_records")
+                        if isinstance(new_records, dict):
+                            for rk, rv in new_records.items():
+                                if isinstance(rv, dict):
+                                    rec = dict(rv)
+                                    rec["action"] = "merged"
+                                    rec["revision"] = max(2, len(merged_op_ids))
+                                    merged_records[str(rk)] = rec
+                        if merged_records:
+                            update_kwargs["xi_operation_records"] = merged_records
+                        if xi_metadata.get("xi_domain_key"):
+                            update_kwargs["xi_domain_key"] = str(xi_metadata["xi_domain_key"])
+                        existing_refs = metadata.get("xi_source_refs") or []
+                        if isinstance(existing_refs, str):
+                            existing_refs = [x.strip() for x in existing_refs.split(",") if x.strip()]
+                        new_refs = xi_metadata.get("xi_source_refs") or []
+                        if isinstance(new_refs, str):
+                            new_refs = [x.strip() for x in new_refs.split(",") if x.strip()]
+                        merged_refs = list(dict.fromkeys(
+                            [str(x) for x in existing_refs if str(x)]
+                            + [str(x) for x in new_refs if str(x)]
+                        ))
+                        if merged_refs:
+                            update_kwargs["xi_source_refs"] = merged_refs
+                        if xi_metadata.get("xi_origin") and not metadata.get("xi_origin"):
+                            update_kwargs["xi_origin"] = str(xi_metadata["xi_origin"])
+                        if xi_metadata.get("xi_non_reality"):
+                            update_kwargs["xi_non_reality"] = True
+                        if xi_metadata.get("dont_surface"):
+                            update_kwargs["dont_surface"] = True
 
                     derived_state = {}
                     async with AsyncExitStack() as commit_stack:
@@ -1161,6 +1249,7 @@ async def _merge_or_create_inner(
             test_data=test_data,
             source_refs=source_refs,
             quotes=quotes,
+            xi_metadata=xi_metadata,
             defer_derived_index=_defer_derived_index,
             # hold 的铁律：正文优先落盘。打标/embedding 可降级，但绝不压缩或撤销记忆。
             allow_embedding_fallback=(raw_merge and source_tool == "hold"),

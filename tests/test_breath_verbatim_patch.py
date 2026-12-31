@@ -202,6 +202,32 @@ async def test_query_multiple_buckets_return_each_body_exactly(bucket_mgr, monke
     assert dehydrator.calls == 0
 
 
+def test_dream_bucket_rendering_marks_source_without_breaking_bucket_id():
+    bucket = {
+        "id": "dream-mark-1",
+        "content": "梦里的天空是绿色的。",
+        "metadata": {
+            "type": "dynamic",
+            "domain": ["梦"],
+            "tags": ["dream"],
+            "xi_origin": "dream",
+            "xi_non_reality": True,
+        },
+    }
+    rendered, _ = render_stored_bucket(bucket, "[bucket_id:dream-mark-1]")
+    header = rendered.split("\n", 1)[0]
+    assert "[bucket_id:dream-mark-1]" in header
+    assert "[source:dream/non_reality]" in header
+    assert _returned_body(rendered, "dream-mark-1", len(bucket["content"])) == bucket["content"]
+
+    for metadata in ({"xi_origin": "dream"}, {"xi_non_reality": True}):
+        rendered_either, _ = render_stored_bucket(
+            {"id": "dream-mark-2", "content": "梦境正文", "metadata": metadata},
+            "[bucket_id:dream-mark-2]",
+        )
+        assert "[source:dream/non_reality]" in rendered_either.split("\n", 1)[0]
+
+
 @pytest.mark.asyncio
 async def test_catalog_still_returns_metadata_without_body(bucket_mgr):
     body = "目录模式绝不能返回的完整私密正文。"

@@ -7,6 +7,8 @@ surface / feel / catalog / importance / search 里各抄了一份（surface 抄�
 
 from __future__ import annotations
 
+from utils import parse_bool
+
 from .. import _runtime as rt
 
 _UNAVAILABLE = "👣 Footprint：暂时无法读取"
@@ -55,6 +57,18 @@ def bucket_has_tags(meta: dict, tag_filter: list) -> bool:
         return True
     bucket_tags = set(meta.get("tags", []) or [])
     return all(t in bucket_tags for t in tag_filter)
+
+
+def is_never_digested_bucket(bucket: dict) -> bool:
+    """核心准则与坐标系不可被消化（与 SurfacePolicyVM 同口径）。"""
+    meta = (bucket or {}).get("metadata") or {}
+    if not isinstance(meta, dict):
+        return False
+    return (
+        parse_bool(meta.get("pinned"), default=False)
+        or str(meta.get("type") or "").strip().lower() == "permanent"
+        or parse_bool(meta.get("anchor"), default=False)
+    )
 
 
 def render_within_budget(

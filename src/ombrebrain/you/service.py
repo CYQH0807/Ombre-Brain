@@ -46,8 +46,11 @@ def _basis_choices() -> str:
 def _core_aspect_choices() -> str:
     return " / ".join(sorted(_CORE_ASPECTS))
 _IGNORED_BUCKET_TYPES = frozenset({"archived", "feel", "plan", "letter", "self", "i"})
+# 读回的条数和 token 预算由面板（surfacing.you_max_results / you_max_tokens）决定，
+# 这里只是默认值和硬上限。token 预算默认 0 = 不限：写入允许一条认识长达 500 字，
+# 写死的 160 token 连一条正常长度的中文认识都装不下，它就永远读不回来（#124）。
 _MAX_HINT_RESULTS = 6
-_MAX_HINT_TOKENS = 160
+_HINT_RESULTS_CEILING = 50
 
 # 闸一：立一条 you 要模型在几个**不同自然日**重申。改一条同理——证据或正文一变，
 # 先前的重申就不算数，得重新攒。
@@ -478,23 +481,32 @@ class YouService:
             # 证据集合，管不到正文——但「修改也要三次确认」是 poluz 定死的，
             # 改一句话就悄悄沿用旧收据等于绕开闸一。
             content_changed = str(observation["content"]) != same.content
-            receipts = () if content_changed else same.review_receipts
+            new_evidence_rev = evidence_digest(evidence)
+            evidence_changed = new_evidence_rev != same.evidence_revision
+            # Clear old confirmation receipts on content change, evidence revision
+            # change, OR prior expiration/revocation so replaying the same text and
+            # evidence cannot resurrect a revoked claim.
+            receipts = (
+                ()
+                if (content_changed or evidence_changed or same.lifecycle == "expired")
+                else same.review_receipts
+            )
             claim = replace(
                 same,
                 content=str(observation["content"]),
                 aspect=str(observation["aspect"]),
                 recall_policy=recall_policy,
                 evidence=evidence,
-                evidence_revision=evidence_digest(evidence),
+                evidence_revision=new_evidence_rev,
                 review_receipts=receipts,
                 # 正文一改就退回候选：已生效的那句话不能在没重新攒够三天的
                 # 情况下被换掉。
                 lifecycle="candidate"
-                if (same.lifecycle == "expired" or content_changed)
+                if (same.lifecycle == "expired" or content_changed or evidence_changed)
                 else same.lifecycle,
                 review_state="conflicting" if formal_conflicts else same.review_state,
                 conflicts_with=tuple(sorted(set((*same.conflicts_with, *formal_conflicts)))),
-                valid_from=None if content_changed else same.valid_from,
+                valid_from=None if (content_changed or evidence_changed or same.lifecycle == "expired") else same.valid_from,
                 valid_until=None,
                 needs_recompute=False,
             )
@@ -574,6 +586,7 @@ class YouService:
         query: str = "",
         aspect: str = "",
         max_results: int = _MAX_HINT_RESULTS,
+        max_tokens: int = 0,
         with_ids: bool = False,
         with_pending: bool = True,
     ) -> str:
@@ -584,9 +597,13 @@ class YouService:
         if normalized_aspect and normalized_aspect not in VALID_ASPECTS:
             return ""
         try:
-            result_limit = max(1, min(_MAX_HINT_RESULTS, int(max_results)))
+            result_limit = max(1, min(_HINT_RESULTS_CEILING, int(max_results)))
         except (TypeError, ValueError, OverflowError):
             result_limit = _MAX_HINT_RESULTS
+        try:
+            token_budget = max(0, int(max_tokens))
+        except (TypeError, ValueError, OverflowError):
+            token_budget = 0
         projection = self.store.get_projection(state.scope)
         if projection is None:
             projection = await self.rebuild_projection(state.scope)
@@ -614,24 +631,28 @@ class YouService:
         # id 默认不给，要才给。
         #
         # delete_id 此前是够不着的：这条路径从来不交出 claim id，而它是撤回的
-        # 唯一入口。但无条件带上也不行——一个 id 约 12 token，而这里总预算只有
-        # 160，实测 4 条会掉到 3 条，为一个偶尔才用的能力常年砍掉 1/4 正文。
+        # 唯一入口。但无条件带上也不行——一个 id 约 12 token，面板设了 token
+        # 预算时（早先写死 160）实测 4 条会掉到 3 条，为一个偶尔才用的能力砍掉正文。
         #
         # 所以照 breath_search(quotes=True) 那套：默认一字不少，想撤回时明确要。
         lines = ["[你自己写下的、关于对方的长期认识；不是此刻的事实，按需自行判断]"]
         if with_ids:
             lines.append("[带 id 是为了撤回：You(delete_id=\"...\")]")
+        正文条数 = 0
         for claim in candidates:
             if contains_forbidden_subject(claim.content):
                 continue
             next_line = "- " + claim.content
             if with_ids:
                 next_line += f"  [id={claim.id}]"
-            if count_tokens_approx("\n".join([*lines, next_line])) > _MAX_HINT_TOKENS:
-                break
+            # 单条放不下只跳过这一条，不连累后面放得下的（同 #114 breath 侧）。
+            if token_budget and count_tokens_approx("\n".join([*lines, next_line])) > token_budget:
+                continue
             lines.append(next_line)
-        正文 = "\n".join(lines) if len(lines) > 1 else ""
-        # 带了 query 就不附欠账。`recall(query="Lin")` 问的是「我对 Lin 了解
+            正文条数 += 1
+        # 按正文条数判空：with_ids 时头部本身就是两行，不能拿行数判断。
+        正文 = "\n".join(lines) if 正文条数 else ""
+        # 带了 query 就不附欠账。`recall(query="Nova")` 问的是「我对 Nova 了解
         # 什么」，拿一条还没算数的候选去回答它，正是三日门槛要防的事——标了
         # 「还没算数」也不行，那是答非所问。
         #
@@ -661,7 +682,7 @@ class YouService:
         的键。放在已生效内容之后、空行隔开——看得见自己写过什么，不等于可以
         把它当成已经成立的判断。
 
-        不占 `_MAX_HINT_TOKENS`：那个预算是给召回正文的，欠账挤掉正文就本末
+        不占面板的 token 预算（surfacing.you_max_tokens）：那个预算是给召回正文的，欠账挤掉正文就本末
         倒置了。它只在显式调 You() 时出现，被动浮现拿不到（`with_pending`）。
         """
         条目: list[str] = []
@@ -733,6 +754,8 @@ class YouService:
                     claim,
                     lifecycle="expired",
                     review_state="pending",
+                    review_receipts=(),
+                    valid_from=None,
                     valid_until=utc_now(),
                     needs_recompute=False,
                 ),

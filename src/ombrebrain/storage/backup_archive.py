@@ -37,6 +37,11 @@ from ombrebrain.them import (
     validate_them_snapshot_bytes,
     validate_them_snapshot_file,
 )
+from ombrebrain.autorecall.transcript_store import (
+    TranscriptStoreError,
+    validate_transcript_snapshot_bytes,
+    validate_transcript_snapshot_file,
+)
 
 
 MANIFEST_NAME = "backup_manifest.json"
@@ -62,6 +67,8 @@ MIGRATE_MAX_SOURCE_BYTES = HARD_MAX_SOURCE_BYTES
 MIGRATE_MAX_EXPORT_META_BYTES = 1 * MIB
 MIGRATE_MAX_EMBEDDINGS_DB_BYTES = 512 * MIB
 MIGRATE_MAX_YOU_DB_BYTES = 128 * MIB
+# Claude Code 自动召回的原文库：逐轮原文会比 you/them 大得多。
+MIGRATE_MAX_AUTORECALL_DB_BYTES = 256 * MIB
 # them 与 you 同一档上限：两边存的是同构的东西，没有理由给一个更宽的口子。
 MIGRATE_MAX_THEM_DB_BYTES = 128 * MIB
 MIGRATE_MIN_FREE_RESERVE_BYTES = 64 * MIB
@@ -101,6 +108,8 @@ def _migration_member_limit(path: str) -> int:
         return MIGRATE_MAX_YOU_DB_BYTES
     if path == "them/them.sqlite3":
         return MIGRATE_MAX_THEM_DB_BYTES
+    if path == "autorecall/transcript.sqlite3":
+        return MIGRATE_MAX_AUTORECALL_DB_BYTES
     if path == "export_meta.json":
         return MIGRATE_MAX_EXPORT_META_BYTES
     parts = PurePosixPath(path).parts
@@ -186,6 +195,17 @@ def validate_sqlite_bytes(db_bytes: bytes) -> None:
             pass
 
 
+def is_internal_vault_path(relative: str) -> bool:
+    """vault 内以 ``_`` 开头的顶层目录不是记忆（与 vault_health 同一条规则）。
+
+    ``_app/`` 是播种进来的代码树（含 docs/ 的大 .md），``_app/_prev/`` 是它的回滚副本，
+    ``_sources/`` 走自己的 sources/ 通道。把它们当记忆导出，导入时会按记忆桶的
+    读取上限被拒（INTERNALS.md 160557 > 133120 bytes），同名副本还会撞重复 id（#131）。
+    """
+    parts = PurePosixPath(relative).parts
+    return bool(parts) and parts[0].startswith("_")
+
+
 def _collect_markdown(buckets_dir: str) -> dict[str, bytes]:
     base = Path(buckets_dir).resolve()
     if not base.is_dir():
@@ -193,6 +213,8 @@ def _collect_markdown(buckets_dir: str) -> dict[str, bytes]:
 
     files: dict[str, bytes] = {}
     for path in sorted(base.rglob("*.md")):
+        if is_internal_vault_path(path.relative_to(base).as_posix()):
+            continue
         resolved = path.resolve()
         if not resolved.is_file() or not resolved.is_relative_to(base):
             raise BackupArchiveError(f"拒绝导出指向记忆目录外的文件: {path}")
@@ -345,6 +367,8 @@ def build_export_archive(
          validate_you_snapshot_bytes, YouStoreError, "You"),
         ("them/them.sqlite3", ".them", MIGRATE_MAX_THEM_DB_BYTES,
          validate_them_snapshot_bytes, ThemStoreError, "them"),
+        ("autorecall/transcript.sqlite3", ".autorecall", MIGRATE_MAX_AUTORECALL_DB_BYTES,
+         validate_transcript_snapshot_bytes, TranscriptStoreError, "自动召回原文库"),
     ):
         db_path = Path(buckets_dir).resolve() / 目录名 / 相对名.split("/", 1)[1]
         module_bytes = snapshot_sqlite(
@@ -461,6 +485,10 @@ def build_export_archive_file(
     os.close(you_snapshot_fd)
     them_snapshot_fd, them_snapshot_path = tempfile.mkstemp(prefix="ombre-them-", suffix=".db")
     os.close(them_snapshot_fd)
+    autorecall_snapshot_fd, autorecall_snapshot_path = tempfile.mkstemp(
+        prefix="ombre-autorecall-", suffix=".db"
+    )
+    os.close(autorecall_snapshot_fd)
     entries: list[dict[str, Any]] = []
     total_uncompressed = 0
 
@@ -483,6 +511,8 @@ def build_export_archive_file(
             allowZip64=True,
         ) as archive:
             for path in sorted(base.rglob("*.md")):
+                if is_internal_vault_path(path.relative_to(base).as_posix()):
+                    continue
                 if path.is_symlink():
                     raise BackupArchiveError(f"拒绝导出符号链接文件: {path}")
                 try:
@@ -531,6 +561,9 @@ def build_export_archive_file(
                 ("them/them.sqlite3", ".them", them_snapshot_path,
                  MIGRATE_MAX_THEM_DB_BYTES, validate_them_snapshot_file,
                  ThemStoreError, "them"),
+                ("autorecall/transcript.sqlite3", ".autorecall", autorecall_snapshot_path,
+                 MIGRATE_MAX_AUTORECALL_DB_BYTES, validate_transcript_snapshot_file,
+                 TranscriptStoreError, "自动召回原文库"),
             ):
                 db_path = base / 目录名 / 相对名.split("/", 1)[1]
                 if not _snapshot_sqlite_to_file(
@@ -598,7 +631,7 @@ def build_export_archive_file(
             os.unlink(snapshot_path)
         except OSError:
             pass
-        for 暂存 in (you_snapshot_path, them_snapshot_path):
+        for 暂存 in (you_snapshot_path, them_snapshot_path, autorecall_snapshot_path):
             try:
                 os.unlink(暂存)
             except OSError:

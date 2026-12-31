@@ -35,7 +35,8 @@ class JsonRequest:
 
 
 @pytest.fixture(autouse=True)
-def clear_login_pressure_state():
+def clear_login_pressure_state(tmp_path, monkeypatch):
+    monkeypatch.setitem(sh.config, "buckets_dir", str(tmp_path))
     sh._login_failures.clear()
     sh._login_locked_until.clear()
     if hasattr(sh, "_login_source_lru"):
@@ -72,6 +73,17 @@ def test_ipv4_mapped_ipv6_keeps_the_underlying_ipv4_identity():
     request = request_for("::ffff:192.0.2.44")
 
     assert sh._client_key(request) == "192.0.2.44"
+
+
+def test_forwarded_ipv6_client_is_grouped_like_a_direct_peer(monkeypatch):
+    monkeypatch.setenv("OMBRE_TRUSTED_PROXY_CIDRS", "127.0.0.0/8,::1/128")
+
+    forwarded = sh._client_key(
+        request_for("::1", forwarded="198.51.100.66, 2001:db8:1234:5678::1")
+    )
+    direct = sh._client_key(request_for("2001:db8:1234:5678:ffff::2"))
+
+    assert forwarded == direct == "2001:db8:1234:5678::/64"
 
 
 def test_login_source_tracking_is_lru_bounded(monkeypatch):
@@ -219,6 +231,7 @@ async def test_global_rate_limit_sheds_work_before_password_verification(
     monkeypatch.delenv("OMBRE_DASHBOARD_PASSWORD", raising=False)
     monkeypatch.setattr(auth_web.sh, "_login_retry_after", lambda _request: 0)
     monkeypatch.setattr(auth_web.sh, "_reserve_global_login_attempt", lambda: 17)
+    monkeypatch.setattr(auth_web, "_reserve_recovery_attempt", lambda _request: 17)
     monkeypatch.setattr(
         auth_web.sh,
         verifier_name,

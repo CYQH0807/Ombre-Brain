@@ -104,38 +104,69 @@ def _xi_recall_valid_id(value) -> bool:
     )
 
 
-def _xi_recall_visible(bucket, *, include_archive: bool = False) -> bool:
-    """Only active (or archived when opted in), non-private buckets allowed by surface policy."""
+def _xi_recall_include_archive_enabled() -> bool:
+    import os as _os
+
+    return _os.environ.get("OMBRE_XI_RECALL_INCLUDE_ARCHIVE", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def _xi_recall_semantic_enabled() -> bool:
+    import os as _os
+
+    return _os.environ.get("OMBRE_XI_RECALL_SEMANTIC", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def _xi_recall_visible(
+    bucket,
+    *,
+    purpose: str = "turn_reply",
+    domain_key: str = "",
+    revoked_targets: set[str] | None = None,
+    revoked_entries: list[tuple[str, str, str]] | None = None,
+    allow_archived: bool = False,
+) -> bool:
+    """Structured M1 visibility check across recall & breath (never blunt keyword bans)."""
     if not isinstance(bucket, dict):
         return False
     metadata = bucket.get("metadata")
     if not isinstance(metadata, dict):
         metadata = {}
-    # Strict sidecar boundary: unlike the shared automatic policy's
-    # pinned/permanent/anchor digestion exemption, recall never surfaces a
-    # bucket flagged digested or dont_surface, regardless of protection flags.
-    if _xi_recall_flag(metadata.get("digested")) or _xi_recall_flag(
-        metadata.get("dont_surface")
-    ):
-        return False
-    bucket_type = str(metadata.get("type") or "dynamic").strip().lower()
-    if bucket_type in _XI_RECALL_HIDDEN_TYPES or is_letter_bucket(bucket):
-        return False
-    decision = _XI_RECALL_SURFACE_POLICY.evaluate_bucket(
-        bucket, mode="automatic"
+    hidden_types = (
+        _XI_RECALL_HIDDEN_TYPES - {"archived"}
+        if allow_archived
+        else _XI_RECALL_HIDDEN_TYPES
     )
-    if decision.allowed:
-        return True
-    if include_archive and tuple(getattr(decision, "reasons", ())) == ("archived",):
-        return True
-    return False
+    bucket_type = str(metadata.get("type") or "dynamic").strip().lower()
+    if bucket_type in hidden_types or is_letter_bucket(bucket):
+        return False
+    from ombrebrain.policy.surfacing import evaluate_xi_visibility
+
+    return evaluate_xi_visibility(
+        bucket,
+        purpose=purpose,
+        domain_key=domain_key or None,
+        strict_domain=True,
+        revoked_targets=revoked_targets,
+        revoked_entries=revoked_entries,
+        allow_archived=allow_archived,
+    ).allowed
 
 
 def _xi_recall_request(body):
-    """Validate the fixed recall request shape; never accept mode/tool/target."""
+    """Validate recall request shape; preserves legacy {query, limit} when M1 fields are omitted."""
     if not isinstance(body, dict):
         return None
-    if set(body) - {"query", "limit"}:
+    if set(body) - {"query", "limit", "purpose", "domain_key"}:
         return None
     raw_query = body.get("query")
     if not isinstance(raw_query, str):
@@ -146,10 +177,30 @@ def _xi_recall_request(body):
     limit = body.get("limit", _XI_RECALL_DEFAULT_LIMIT)
     if type(limit) is not int or not 1 <= limit <= _XI_RECALL_MAX_LIMIT:
         return None
-    return query, limit
+    has_purpose = "purpose" in body and body.get("purpose") is not None
+    if has_purpose:
+        raw_purpose = body.get("purpose")
+        if not isinstance(raw_purpose, str):
+            return None
+        purpose = raw_purpose.strip().lower()
+        from ombrebrain.policy.surfacing import VALID_XI_PURPOSES
+
+        if purpose not in VALID_XI_PURPOSES:
+            return None
+    else:
+        purpose = "turn_reply"
+    domain_key = ""
+    if "domain_key" in body and body.get("domain_key") is not None:
+        raw_dom = body.get("domain_key")
+        if not isinstance(raw_dom, str):
+            return None
+        domain_key = raw_dom.strip()
+        if not domain_key or len(domain_key) > 256 or any(ord(c) < 32 or ord(c) == 127 for c in domain_key):
+            return None
+    return query, limit, purpose, domain_key, has_purpose
 
 
-def _xi_recall_item(bucket):
+def _xi_recall_item(bucket, *, include_source_refs: bool = False):
     """Project one stored bucket using structured fields only (no display parsing)."""
     if not isinstance(bucket, dict):
         return None
@@ -159,7 +210,56 @@ def _xi_recall_item(bucket):
     content = bucket.get("content")
     if not isinstance(content, str) or not content.strip():
         return None
-    return {"id": bucket_id, "text": content[:_XI_RECALL_MAX_TEXT_CHARS]}
+    item: dict = {"id": bucket_id, "text": content[:_XI_RECALL_MAX_TEXT_CHARS]}
+    meta = bucket.get("metadata") if isinstance(bucket.get("metadata"), dict) else {}
+    raw_origin = meta.get("xi_origin")
+    origin = raw_origin.strip().lower()[:64] if isinstance(raw_origin, str) else ""
+    if origin:
+        item["origin"] = origin
+    if origin == "dream" or _xi_recall_flag(meta.get("xi_non_reality")):
+        item["non_reality"] = True
+    raw_quotes = meta.get("quotes")
+    if isinstance(raw_quotes, list) and raw_quotes:
+        clean_quotes: list[dict[str, str]] = []
+        for raw_q in raw_quotes:
+            if len(clean_quotes) >= 3:
+                break
+            if isinstance(raw_q, str):
+                q_text = raw_q.strip()
+                q_speaker = ""
+                q_at = ""
+            elif isinstance(raw_q, dict):
+                q_text = str(raw_q.get("text") or "").strip()
+                q_speaker = str(raw_q.get("speaker") or "").strip()[:40]
+                q_at = str(raw_q.get("at") or "").strip()[:32]
+            else:
+                continue
+            if (
+                not q_text
+                or len(q_text) > 100
+                or any(ord(ch) < 32 or ord(ch) == 127 for ch in q_text)
+            ):
+                continue
+            q_entry: dict[str, str] = {"text": q_text}
+            if q_speaker and not any(ord(ch) < 32 or ord(ch) == 127 for ch in q_speaker):
+                q_entry["speaker"] = q_speaker
+            if q_at and not any(ord(ch) < 32 or ord(ch) == 127 for ch in q_at):
+                q_entry["at"] = q_at
+            clean_quotes.append(q_entry)
+        if clean_quotes:
+            item["quotes"] = clean_quotes
+    if include_source_refs:
+        refs: list[str] = []
+        for field in ("xi_source_refs", "source_refs"):
+            raw = meta.get(field)
+            if isinstance(raw, list):
+                refs.extend(str(r).strip() for r in raw if str(r).strip())
+            elif isinstance(raw, str) and raw.strip():
+                refs.extend(x.strip() for x in raw.split(",") if x.strip())
+        clean_refs = list(dict.fromkeys(r for r in refs if len(r) <= _XI_RECALL_MAX_ID_CHARS))[:32]
+        if clean_refs:
+            item["source_refs"] = clean_refs
+    return item
 
 
 def _xi_recall_content_length(request) -> str:
@@ -225,49 +325,75 @@ async def _xi_recall_read_json(request):
         return None, 400
 
 
-def _xi_recall_env_enabled(name: str) -> bool:
-    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
-
-
-async def _xi_recall_search(query: str, limit: int) -> list[dict]:
-    """Run OM's internal read-only retrieval with automatic filtering.
-
-    Defaults to active-only lexical retrieval (`include_archive=False`,
-    `vector_scores={}`) for air-gapped 1B isolation. When explicitly opted in
-    via `OMBRE_XI_RECALL_INCLUDE_ARCHIVE=1` and/or `OMBRE_XI_RECALL_SEMANTIC=1`,
-    reuses BucketManager's archive scope and semantic embedding similarity
-    while remaining strictly read-only (no touch, no writes, no drift).
-    """
+async def _xi_recall_search(
+    query: str,
+    limit: int,
+    *,
+    purpose: str = "turn_reply",
+    domain_key: str = "",
+    include_source_refs: bool = False,
+) -> list[dict]:
+    """Run OM's internal read-only retrieval with M1 structured visibility filtering."""
     manager = getattr(sh, "bucket_mgr", None)
     if manager is None:
         return []
-    include_archive = _xi_recall_env_enabled("OMBRE_XI_RECALL_INCLUDE_ARCHIVE")
-    enable_semantic = _xi_recall_env_enabled("OMBRE_XI_RECALL_SEMANTIC")
+    revoked_entries: list[tuple[str, str, str]] = []
+    buckets_dir = getattr(manager, "base_dir", None) or getattr(manager, "buckets_dir", None)
+    if buckets_dir is not None:
+        from ombrebrain.storage.operation_receipts import peek_om_revoked_entries
+
+        revoked_entries = peek_om_revoked_entries(buckets_dir)
+    allow_archived = (
+        _xi_recall_include_archive_enabled()
+        and purpose in ("explicit_user_query", "turn_reply")
+    )
     candidate_limit = max(limit * 4, _XI_RECALL_CANDIDATE_FLOOR)
     visible_ids = None
     list_all = getattr(manager, "list_all", None)
     if callable(list_all):
-        active = await list_all(include_archive=include_archive)
+        active = await list_all(include_archive=allow_archived)
         visible_ids = {
             bucket.get("id")
             for bucket in (active or [])
-            if _xi_recall_visible(bucket, include_archive=include_archive)
+            if _xi_recall_visible(
+                bucket,
+                purpose=purpose,
+                domain_key=domain_key,
+                revoked_entries=revoked_entries,
+                allow_archived=allow_archived,
+            )
             and _xi_recall_valid_id(bucket.get("id"))
         }
         if not visible_ids:
             return []
+    vector_scores: dict[str, float] = {}
+    if _xi_recall_semantic_enabled():
+        engine = getattr(sh, "embedding_engine", None)
+        search_similar = getattr(engine, "search_similar", None)
+        if callable(search_similar):
+            try:
+                pairs = await search_similar(query, top_k=candidate_limit)
+                vector_scores = {
+                    str(bid): float(score)
+                    for bid, score in (pairs or [])
+                    if _xi_recall_valid_id(bid)
+                }
+            except Exception as exc:
+                logger.warning(
+                    "xi recall semantic search failed; falling back to keyword/BM25: %s",
+                    type(exc).__name__,
+                )
+                vector_scores = {}
     search_kwargs = {
         "limit": candidate_limit,
-        "include_archive": include_archive,
-        "vector_scores": None if enable_semantic else {},
+        "include_archive": allow_archived,
+        "vector_scores": vector_scores,
     }
     if visible_ids is not None:
         search_kwargs["allowed_bucket_ids"] = visible_ids
     try:
         matches = await manager.search(query, **search_kwargs)
     except TypeError as exc:
-        # Lightweight/test managers may predate optional search kwargs, like
-        # the breath search fallback. Keep read-only options.
         message = str(exc)
         if not any(
             name in message
@@ -277,14 +403,20 @@ async def _xi_recall_search(query: str, limit: int) -> list[dict]:
         matches = await manager.search(
             query,
             limit=candidate_limit,
-            vector_scores=None if enable_semantic else {},
+            vector_scores=vector_scores,
         )
     items = []
     seen = set()
     for bucket in matches or []:
-        if not _xi_recall_visible(bucket, include_archive=include_archive):
+        if not _xi_recall_visible(
+            bucket,
+            purpose=purpose,
+            domain_key=domain_key,
+            revoked_entries=revoked_entries,
+            allow_archived=allow_archived,
+        ):
             continue
-        item = _xi_recall_item(bucket)
+        item = _xi_recall_item(bucket, include_source_refs=include_source_refs)
         if item is None or item["id"] in seen:
             continue
         seen.add(item["id"])
@@ -449,13 +581,214 @@ def register(mcp) -> None:
         parsed = _xi_recall_request(body)
         if parsed is None:
             return JSONResponse({"error": "invalid request"}, status_code=400)
-        query, limit = parsed
+        query, limit, purpose, domain_key, has_purpose = parsed
+        import os as _os
+
+        trusted_dom = _os.environ.get("OM_XI_TRUSTED_DOMAIN_KEY", "").strip()
+        if trusted_dom and domain_key and domain_key != trusted_dom:
+            return JSONResponse({"error": "domain_mismatch"}, status_code=403)
+        effective_dom = domain_key or trusted_dom
         try:
-            items = await _xi_recall_search(query, limit)
+            items = await _xi_recall_search(
+                query,
+                limit,
+                purpose=purpose,
+                domain_key=effective_dom,
+                include_source_refs=bool(has_purpose or effective_dom),
+            )
         except Exception as exc:
             logger.warning("xi recall failed: %s", type(exc).__name__)
             return JSONResponse({"error": "internal error"}, status_code=500)
-        return JSONResponse({"items": items})
+        resp_payload = {"items": items, "purpose": purpose} if has_purpose else {"items": items}
+        return JSONResponse(resp_payload)
+
+    @mcp.custom_route("/api/xi/operations/{operation_id}", methods=["GET"])
+    async def api_xi_operation_status(request: Request) -> Response:
+        """M1 durable operation receipt reconciliation endpoint for sidecar/NEKO."""
+        from starlette.responses import JSONResponse
+
+        err = _require_sidecar_auth(request)
+        if err:
+            return err
+        op_id = str(request.path_params.get("operation_id") or "").strip()
+        if not op_id or len(op_id) > 120:
+            return JSONResponse({"error": "invalid operation_id"}, status_code=400)
+        import os as _os
+
+        req_domain_key = str(request.query_params.get("domain_key") or "").strip()
+        if len(req_domain_key) > 256:
+            return JSONResponse({"error": "invalid domain_key"}, status_code=400)
+        trusted_dom = _os.environ.get("OM_XI_TRUSTED_DOMAIN_KEY", "").strip()
+        if trusted_dom and req_domain_key and req_domain_key != trusted_dom:
+            return JSONResponse({"error": "domain_mismatch"}, status_code=403)
+        effective_dom = req_domain_key or trusted_dom
+        manager = getattr(sh, "bucket_mgr", None)
+        buckets_dir = getattr(manager, "base_dir", None) or getattr(manager, "buckets_dir", None)
+        if buckets_dir is None:
+            return JSONResponse({"ok": False, "error": "store_unavailable"}, status_code=503)
+        from ombrebrain.storage.operation_receipts import get_om_receipt_store
+
+        store = get_om_receipt_store(buckets_dir)
+        rcpt = store.get_receipt(op_id)
+        if rcpt is None:
+            # Crash-window reconciliation: scan persisted buckets before answering found=False.
+            try:
+                buckets = await manager.list_all(include_archive=True)
+            except Exception as exc:
+                logger.warning("xi operation reconcile scan failed: %s", type(exc).__name__)
+                return JSONResponse({"ok": False, "error": "recovery_unavailable"}, status_code=503)
+            for b in buckets or []:
+                if not isinstance(b, dict):
+                    continue
+                meta = b.get("metadata") or {}
+                op_records = meta.get("xi_operation_records")
+                rec = op_records.get(op_id) if isinstance(op_records, dict) else None
+                op_ids = meta.get("xi_operation_ids") or []
+                if isinstance(op_ids, str):
+                    op_ids = [op_ids]
+                matched = (
+                    isinstance(rec, dict)
+                    or str(meta.get("xi_operation_id") or "") == op_id
+                    or op_id in [str(x) for x in op_ids]
+                )
+                if matched:
+                    if not isinstance(rec, dict) or not str(rec.get("content_digest") or "").strip():
+                        return JSONResponse({"ok": False, "error": "recovery_incomplete"}, status_code=503)
+                    hist_dom = str(rec.get("domain_key") or meta.get("xi_domain_key") or "").strip()
+                    if hist_dom != effective_dom:
+                        return JSONResponse({"error": "domain_mismatch"}, status_code=403)
+                    refs = rec.get("source_refs") or meta.get("xi_source_refs") or []
+                    if isinstance(refs, str):
+                        refs = [x.strip() for x in refs.split(",") if x.strip()]
+                    rcpt = store.put_receipt(
+                        operation_id=op_id,
+                        domain_key=hist_dom,
+                        op_type="hold_memory",
+                        bucket_id=str(b.get("id") or ""),
+                        action=str(rec.get("action") or ("merged" if len(op_ids) > 1 else "created")),
+                        revision=int(rec.get("revision") or max(1, len(op_ids))),
+                        content_digest=str(rec.get("content_digest") or ""),
+                        source_refs=refs,
+                        origin=str(rec.get("origin") or meta.get("xi_origin") or ""),
+                        non_reality=bool(rec.get("non_reality", meta.get("xi_non_reality", False))),
+                        status="confirmed",
+                    )
+                    break
+        if rcpt is None:
+            return JSONResponse({"ok": True, "found": False, "operation_id": op_id})
+        if str(rcpt.get("domain_key") or "").strip() != effective_dom:
+            return JSONResponse({"error": "domain_mismatch"}, status_code=403)
+        return JSONResponse({"ok": True, "found": True, "receipt": rcpt})
+
+    @mcp.custom_route("/api/xi/revocations", methods=["POST"])
+    async def api_xi_revocations(request: Request) -> Response:
+        """M1 permanent revocation endpoint: marks matching buckets & blocks recall/replay."""
+        from starlette.responses import JSONResponse
+
+        err = _require_sidecar_auth(request)
+        if err:
+            return err
+        body, status = await _xi_recall_read_json(request)
+        if status or not isinstance(body, dict):
+            return JSONResponse({"error": "invalid request"}, status_code=status or 400)
+        revocation_id = str(body.get("revocation_id") or "").strip()[:120]
+        target_id = str(body.get("target_id") or "").strip()[:120]
+        target_type = str(body.get("target_type") or "original").strip()[:32]
+        domain_key = str(body.get("domain_key") or "").strip()
+        if len(domain_key) > 256:
+            return JSONResponse({"error": "invalid domain_key"}, status_code=400)
+        import os as _os
+
+        trusted_dom = _os.environ.get("OM_XI_TRUSTED_DOMAIN_KEY", "").strip()
+        if trusted_dom and domain_key and domain_key != trusted_dom:
+            return JSONResponse({"error": "domain_mismatch"}, status_code=403)
+        domain_key = domain_key or trusted_dom
+        scope = str(body.get("scope") or "retract_memory_and_use").strip()[:64]
+        try:
+            revoked_version = int(body.get("revoked_version") or 1)
+        except (TypeError, ValueError):
+            revoked_version = 1
+        if not revocation_id or not target_id:
+            return JSONResponse({"error": "revocation_id and target_id required"}, status_code=400)
+        manager = getattr(sh, "bucket_mgr", None)
+        buckets_dir = getattr(manager, "base_dir", None) or getattr(manager, "buckets_dir", None)
+        if manager is None or buckets_dir is None:
+            return JSONResponse({"ok": False, "error": "store_unavailable"}, status_code=503)
+        from ombrebrain.storage.operation_receipts import get_om_receipt_store
+
+        store = get_om_receipt_store(buckets_dir)
+        # Reject explicit cross-domain target ownership before persisting revocation.
+        all_buckets = []
+        if scope == "retract_memory_and_use":
+            try:
+                all_buckets = await manager.list_all(include_archive=True)
+            except Exception as exc:
+                logger.warning("xi revocation bucket scan failed: %s", type(exc).__name__)
+                return JSONResponse({"ok": False, "error": "recovery_unavailable"}, status_code=503)
+            for b in all_buckets or []:
+                if not isinstance(b, dict):
+                    continue
+                bid = str(b.get("id") or "")
+                meta = b.get("metadata") or {}
+                b_dom = str(meta.get("xi_domain_key") or "").strip()
+                op_ids = meta.get("xi_operation_ids") or []
+                if isinstance(op_ids, str):
+                    op_ids = [op_ids]
+                op_id_set = {str(meta.get("xi_operation_id") or "")} | {str(x) for x in op_ids if str(x)}
+                op_recs = meta.get("xi_operation_records")
+                if isinstance(op_recs, dict):
+                    op_id_set.update(str(k) for k in op_recs.keys() if str(k))
+                if target_id == bid or (target_id and target_id in op_id_set):
+                    if b_dom != domain_key:
+                        return JSONResponse({"error": "domain_mismatch"}, status_code=403)
+        rec = store.record_revocation(
+            revocation_id=revocation_id,
+            target_id=target_id,
+            target_type=target_type,
+            domain_key=domain_key,
+            revoked_version=revoked_version,
+            scope=scope,
+        )
+        affected_buckets: list[str] = []
+        if scope == "retract_memory_and_use":
+            try:
+                for b in all_buckets or []:
+                    if not isinstance(b, dict):
+                        continue
+                    bid = str(b.get("id") or "")
+                    meta = b.get("metadata") or {}
+                    b_dom = str(meta.get("xi_domain_key") or "").strip()
+                    # Strict cross-domain isolation: revoking in dom_b NEVER touches dom_a's buckets.
+                    if b_dom != domain_key:
+                        continue
+                    refs = meta.get("xi_source_refs") or []
+                    if isinstance(refs, str):
+                        refs = [x.strip() for x in refs.split(",") if x.strip()]
+                    op_ids = meta.get("xi_operation_ids") or []
+                    if isinstance(op_ids, str):
+                        op_ids = [op_ids]
+                    op_id_set = {str(meta.get("xi_operation_id") or "")} | {str(x) for x in op_ids if str(x)}
+                    op_recs = meta.get("xi_operation_records")
+                    if isinstance(op_recs, dict):
+                        op_id_set.update(str(k) for k in op_recs.keys() if str(k))
+                    if target_id == bid or target_id in op_id_set or target_id in refs:
+                        await manager.update(
+                            bid,
+                            xi_revoked=True,
+                            xi_revocation_version=revoked_version,
+                            dont_surface=True,
+                        )
+                        affected_buckets.append(bid)
+            except Exception as exc:
+                logger.warning("xi revocation bucket mark failed: %s", type(exc).__name__)
+                return JSONResponse({"ok": False, "error": "mark_failed", "revocation": rec}, status_code=503)
+        return JSONResponse({
+            "ok": True,
+            "contract_version": "v1",
+            "reliable": True,
+            "revocation": rec,
+            "affected_buckets": affected_buckets,
+        })
 
     @mcp.custom_route("/api/buckets", methods=["GET"])
     async def api_buckets(request: Request) -> Response:
@@ -603,6 +936,7 @@ def register(mcp) -> None:
                 "score": sh.decay_engine.calculate_score(meta),
                 "triggered_feels": [],
                 "letter_locked": True,
+                "can_pin": False,
             })
         # iter 1.9 D / iter 2.0 §10 U-04: 反向链——只扫 feel_dir，O(feel桶数) 而非全库扫描
         triggered_feels = []
@@ -622,6 +956,7 @@ def register(mcp) -> None:
             "score": sh.decay_engine.calculate_score(meta),
             "triggered_feels": triggered_feels,  # iter 1.9 D
             "letter_locked": False,
+            "can_pin": not is_letter_bucket(bucket),
             "deletion_request": (
                 sh.deletion_requests.status(str(bucket["id"]))
                 if sh.deletion_requests is not None else None
